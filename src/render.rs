@@ -21,6 +21,10 @@ const RULE_WIDTH: usize = 38;
 const INDENT: usize = 2;
 /// Width of the label column in step layouts.
 const LABEL_WIDTH: usize = 9;
+/// Columns reserved beside a matrix for a name such as `A^-1 =`, and the least width a
+/// matrix is split to.
+const MATRIX_LABEL_ROOM: usize = 8;
+const MIN_MATRIX_WIDTH: usize = 12;
 /// Significant digits a 64-bit float can honestly show.
 const FLOAT_DIGITS: i32 = 15;
 
@@ -749,7 +753,9 @@ impl Renderer {
             out.push(String::new());
         }
         for line in self.item_lines(&s.input) {
-            out.push(format!("{ind}{}", self.paint(Role::Expression, &line)));
+            for part in break_math(&line, self.width.saturating_sub(INDENT * 2)) {
+                out.push(format!("{ind}{}", self.paint(Role::Expression, &part)));
+            }
         }
         if !show_steps {
             return out;
@@ -1147,18 +1153,61 @@ impl Renderer {
                     .unwrap_or(0)
             })
             .collect();
+        // Room for the margin, the step label column, a label such as `A^-1 =`, and brackets.
+        let budget = self
+            .width
+            .saturating_sub(INDENT + LABEL_WIDTH + MATRIX_LABEL_ROOM + 4)
+            .max(MIN_MATRIX_WIDTH);
+        let whole: usize = widths.iter().sum::<usize>() + 2 * cols.saturating_sub(1);
+        if whole <= budget {
+            return Self::bracketed(&cells, &widths, 0..cols, self.caps.unicode);
+        }
+        // Too wide for the terminal: show it in blocks of columns, one block under the next.
+        let mut lines = Vec::new();
+        let mut start = 0;
+        while start < cols {
+            let mut end = start + 1;
+            let mut used = widths[start];
+            while end < cols && used + 2 + widths[end] <= budget {
+                used += 2 + widths[end];
+                end += 1;
+            }
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push(if end - start == 1 {
+                format!("Column {}", start + 1)
+            } else {
+                format!("Columns {}-{}", start + 1, end)
+            });
+            lines.extend(Self::bracketed(
+                &cells,
+                &widths,
+                start..end,
+                self.caps.unicode,
+            ));
+            start = end;
+        }
+        lines
+    }
+
+    fn bracketed(
+        cells: &[Vec<String>],
+        widths: &[usize],
+        columns: std::ops::Range<usize>,
+        unicode: bool,
+    ) -> Vec<String> {
         let n = cells.len();
         cells
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                let body = row
-                    .iter()
-                    .zip(&widths)
-                    .map(|(c, w)| format!("{c:>w$}"))
+                let body = columns
+                    .clone()
+                    .map(|c| format!("{:>w$}", row[c], w = widths[c]))
                     .collect::<Vec<_>>()
                     .join("  ");
-                let (open, close) = if !self.caps.unicode || n == 1 {
+                let (open, close) = if !unicode || n == 1 {
                     ("[", "]")
                 } else if i == 0 {
                     ("┌", "┐")
@@ -1401,6 +1450,71 @@ fn unary_minus(text: &str) -> String {
         out.push(if unary { '−' } else { *c });
     }
     out
+}
+
+/// Breaks a long expression after the commas of its argument lists, preferring the end of a
+/// matrix row (`], `), and indents the continuation lines. Nothing inside a number or name
+/// is split, and a line with no comma is left whole.
+fn break_math(text: &str, width: usize) -> Vec<String> {
+    const CONTINUATION: &str = "  ";
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= width {
+        return vec![text.to_string()];
+    }
+    // (position after the comma and space, ends a row)
+    let breaks: Vec<(usize, bool)> = (0..chars.len().saturating_sub(1))
+        .filter(|&i| chars[i] == ',' && chars[i + 1] == ' ')
+        .map(|i| (i + 2, i > 0 && chars[i - 1] == ']'))
+        .collect();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut room = width;
+    while chars.len() - start > room {
+        let limit = start + room;
+        let window: Vec<&(usize, bool)> = breaks
+            .iter()
+            .filter(|(at, _)| *at > start && *at <= limit)
+            .collect();
+        let half = start + room / 2;
+        let pick = window
+            .iter()
+            .rev()
+            .find(|(at, row)| *row && *at >= half)
+            .or_else(|| window.last())
+            .map(|(at, _)| *at);
+        let Some(at) = pick else {
+            // No comma fits: take the next one that does appear, or give up and keep it whole.
+            match breaks.iter().find(|(at, _)| *at > limit) {
+                Some((at, _)) => {
+                    let line: String = chars[start..*at].iter().collect();
+                    lines.push(format!(
+                        "{}{}",
+                        if lines.is_empty() { "" } else { CONTINUATION },
+                        line.trim_end()
+                    ));
+                    start = *at;
+                    room = width.saturating_sub(CONTINUATION.len());
+                    continue;
+                }
+                None => break,
+            }
+        };
+        let line: String = chars[start..at].iter().collect();
+        lines.push(format!(
+            "{}{}",
+            if lines.is_empty() { "" } else { CONTINUATION },
+            line.trim_end()
+        ));
+        start = at;
+        room = width.saturating_sub(CONTINUATION.len());
+    }
+    let rest: String = chars[start..].iter().collect();
+    lines.push(format!(
+        "{}{}",
+        if lines.is_empty() { "" } else { CONTINUATION },
+        rest
+    ));
+    lines
 }
 
 /// Breaks `text` into lines of at most `width` characters at spaces.

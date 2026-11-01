@@ -400,3 +400,37 @@ fn piped_interactive_session_ends_with_a_goodbye() {
         "{stdout}"
     );
 }
+
+#[test]
+fn wide_matrices_are_shown_in_column_blocks() {
+    let width = 50;
+    for input in [
+        "rref([[1,2,3,4,5,6,7,8],[2,3,4,5,6,7,8,9],[1,0,1,0,1,0,1,3]])",
+        "inv([[2,1,0,1],[1,3,1,0],[0,1,4,1],[1,0,1,5]])",
+    ] {
+        let solution = solve(input, Context::new(Mode::Solver, true)).unwrap();
+        let out = Renderer::new(caps(ColorLevel::None, true), 10)
+            .with_width(width)
+            .solution(&solution, true);
+        for line in out.lines() {
+            assert!(
+                line.chars().count() <= width,
+                "`{line}` is wider than {width} ({input})"
+            );
+        }
+    }
+    let solution = solve(
+        "rref([[1,2,3,4,5,6,7,8],[2,3,4,5,6,7,8,9],[1,0,1,0,1,0,1,3]])",
+        Context::new(Mode::Solver, true),
+    )
+    .unwrap();
+    let out = Renderer::new(caps(ColorLevel::None, true), 10)
+        .with_width(50)
+        .solution(&solution, true);
+    assert!(out.contains("Columns 1-"));
+    // At a normal width the matrix stays whole.
+    let wide = Renderer::new(caps(ColorLevel::None, true), 10)
+        .with_width(120)
+        .solution(&solution, true);
+    assert!(!wide.contains("Columns 1-"));
+}

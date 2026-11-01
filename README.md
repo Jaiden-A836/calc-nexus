@@ -128,7 +128,7 @@ Calc-Nexus covers a defined subset of each area and says so when input is outsid
 - Matrices have exact rational entries (no symbolic entries); no eigenvalues or decompositions.
 - Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals (a singularity inside the interval) are detected and reported as an error rather than evaluated. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).
 - Square roots are simplified to `k√m` and like surds are combined (`√8 + √2` gives `3√2`), but unlike surds (`√3 + √2`) are not combined, denominators are not rationalised (`1/√2`), and only square roots are simplified (not cube roots). Rational expressions are cancelled only for polynomials in one variable.
-- Very wide matrices and long expressions are not wrapped, so they can scroll horizontally on a narrow terminal.
+- On a narrow terminal a wide matrix is shown in blocks of columns (`Columns 1-4`, `Columns 5-8`) and a long input is broken after the commas of its arguments. Other very long expressions in the working are not broken and can scroll sideways.
 - Input is limited to 4000 symbols and 100 levels of nesting; exact powers and factorials above a fixed bound are refused rather than computed.
 - Units come from a fixed table. `degC`/`degF` support direct conversion only.
 - Physics and geometry use a fixed formula table; statistics are descriptive only.

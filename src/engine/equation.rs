@@ -17,7 +17,7 @@ use crate::value::ratio_to_f64;
 use crate::verify::float_eval;
 
 use super::algebra::{
-    SolveResult, factor_polynomial, push_rewrites, simplify_sides, steps_solution,
+    SolveResult, factor_polynomial, push_reduction, push_rewrites, simplify_sides, steps_solution,
 };
 use super::arithmetic::{Env, simplify as reduce_arithmetic};
 use super::numeric::find_roots;
@@ -231,14 +231,7 @@ fn arithmetic_steps(
         lead,
     ));
     let reduced = reduce_arithmetic(&expr, env)?;
-    for s in reduced.steps {
-        if let Item::Expr(e) = s.item {
-            steps.push(Step {
-                item: Item::Equation(label.clone(), e),
-                op: s.op,
-            });
-        }
-    }
+    push_reduction(steps, label, &expr, reduced.steps, true);
     match reduced.answer {
         Answer::Value(v) => v
             .as_rational()
@@ -314,6 +307,12 @@ pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings)
         ));
     }
 
+    // A proportion is checked in its cross-multiplied form.
+    let (check_l, check_r) = if proportion {
+        (l.clone(), r.clone())
+    } else {
+        (lhs.clone(), rhs.clone())
+    };
     let diff = Poly::from_expr(&Expr::minus(Expr::group(l.clone()), Expr::group(r.clone())));
     let degree = diff.as_ref().map(|p| p.degree_in(&var));
     let others_present = diff
@@ -372,7 +371,7 @@ pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings)
         None => solve_numerically(&mut steps, &l, &r, &var, st)?,
     };
 
-    let verification = verify_roots(lhs, rhs, &var, &roots, st.angle);
+    let verification = verify_roots(&check_l, &check_r, &var, &roots, st.angle);
     let mut items: Vec<Item> = Vec::new();
     for root in &roots {
         let name = var.clone();

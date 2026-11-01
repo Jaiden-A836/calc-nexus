@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::auto::suggest_mode;
+use crate::auto::{explain_when_off, suggest_mode};
 use crate::command::{Command, HistoryArg, parse_command};
 use crate::config::Settings;
 use crate::engine::{Context, Variables, formulas, solve, solve_full};
@@ -120,7 +120,14 @@ impl Session {
             }
             Err(error) => {
                 let suggestion = self.settings.auto.then(|| suggest_mode(&error)).flatten();
-                Reply::Error(r.calc_error(line, &error, suggestion))
+                let mut text = r.calc_error(line, &error, suggestion);
+                if !self.settings.auto
+                    && let Some(hint) = explain_when_off(line, &error)
+                {
+                    text.push('\n');
+                    text.push_str(&r.notice(&hint));
+                }
+                Reply::Error(text)
             }
         }
     }

@@ -6,90 +6,111 @@ modern `name.rs` plus `name/` layout; no `mod.rs`.
 ## Pipeline
 
 ```text
-input ─▶ lexer ─▶ parser ─▶ Expr ─▶ mode gate ─▶ reducer ─▶ Solution ─▶ render
-                                                    │           ▲
-                                                    └─ Steps ───┤
-                                              verify (independent checks)
+input ─▶ lexer ─▶ parser ─▶ Expr ─▶ mode gate ─▶ engine ─▶ Solution ─▶ render
+                                                   │          ▲
+                                                   ├─ Steps ──┤
+                                                   └─ verify ─┘
 ```
+
+`engine::solve_full` classifies the parsed expression:
+
+| Input | Engine |
+|---|---|
+| plain numbers, units, scientific functions | `engine/arithmetic` (recorded single-operation steps) |
+| `lhs = rhs`, proportions | `engine/equation` |
+| several equations | `engine/matrix` (`solve_system`) |
+| `simplify`, `expand`, `factor` | `engine/rewrite`, `engine/algebra` |
+| vectors, matrices, stored values | `engine/matrix` |
+| `diff`, `integrate`, `limit` | `engine/calculus` (+ `engine/numeric`) |
+| `mean`, `var`, ... | `engine/stats` |
+| formula names (`newton2`, `circle_area`, ...), `dim` | `engine/formulas` |
+| an expression with unknowns (Auto) | treated as `simplify` |
+
+## Modules
 
 | Module | Responsibility |
 |---|---|
-| `main`, `cli` | Arguments, settings overrides, one-shot vs interactive. |
-| `session` | Handles one line: slash command or calculation. Owns `Settings`. Persists changes. |
-| `command` | Parses `/help`, `/mode`, `/auto`, `/precision`, `/settings`, `/quit`. |
-| `config` | `Settings` (mode, auto, precision, color, unicode) in TOML. `CALC_NEXUS_CONFIG` overrides the path. |
-| `auto` | The Auto contract (below) and mode suggestions. |
-| `lexer`, `parser`, `expr` | Text to syntax tree. `Group` nodes keep the user's parentheses. |
-| `mode` | `Mode` enum and `required_mode(name)` capability table. |
-| `engine` | Parses, gates names by mode, runs the reducer, verifies. |
-| `engine/arithmetic` | Exact rational reducer: one recorded operation per step. |
-| `solution` | `Solution`, `Step`, `Op`, `Verification`. |
-| `verify` | Independent result checks. |
-| `number` | Exact decimal parsing and rational formatting. |
-| `render`, `theme`, `terminal` | Working layout, Industrial Forge colors, color-depth and Unicode fallbacks. |
-| `repl` | `rustyline` loop: history, completion, hints. |
+| `main`, `cli` | Arguments, settings overrides, one-shot vs interactive |
+| `session` | One line of input: command or calculation; settings, history, stored values |
+| `command`, `repl` | Slash commands; `rustyline` loop with history and completion |
+| `config` | `Settings` (mode, auto, precision, angle, format, steps, color, unicode) in TOML |
+| `auto` | The Auto contract and mode suggestions |
+| `lexer`, `parser`, `expr` | Text to syntax tree (equations, ratios, vectors, matrices, unit quantities) |
+| `value`, `units` | Exact/approximate scalars with units; unit table, exact conversion, dimensions |
+| `solution` | `Solution`, `Step`, `Op`, `Item`, `Answer`, `Verification` |
+| `verify` | Independent checks for arithmetic, plus a separate `f64` evaluator |
+| `number`, `render`, `theme`, `terminal` | Number formatting, working layout, colors, capability detection |
+| `engine/*` | The engines above; `poly` is a rational polynomial type used as an independent normal form |
 
 ## Modes
 
-`Simple < Scientific < Solver`; each mode includes the previous one.
-`required_mode(name)` maps every known function, constant or discipline to the
-lowest mode that offers it. Using a name above the current mode fails with
-`requires <Mode> mode`, and Auto suggests the switch. Names whose engine does
-not exist yet fail with `not implemented` rather than guessing.
+`Simple < Scientific < Solver`; each includes the previous. `mode::required_mode`
+maps every function, constant, command and formula to its lowest mode, and
+the engine rejects higher-mode features with `requires <Mode> mode` (Auto
+suggests the switch). Ratios and proportions are available in Simple.
 
-Adding a discipline (for example matrices) means: add its names to
-`required_mode`, add a module under `engine/` that produces `Step`s from an
-`Expr`, and dispatch to it from `engine::solve`. The parser, rendering,
-settings and verification entry point are unchanged.
+Adding a discipline means: add its names to `mode`, add a module under
+`engine/` that produces `Step`s, and dispatch to it from `engine::solve_full`
+or `engine/commands`. Parsing, rendering, settings and history are unchanged.
 
 ## Working steps
 
-The reducer rewrites the syntax tree one operation at a time, leftmost and
-innermost first; tree shape encodes precedence. Each rewrite records an `Op`
-holding the exact operands and result. The display is generated from the
-recorded `Op`s and rewritten expressions, never from the final answer, so
-shown working is what was computed. Rendering rules: one operation per line,
-`=` continuation lines, notes in a muted column, answer set apart.
+Two layouts share one data model (`Step { item, op }`):
 
-New disciplines extend `Op` (for example row operations) with the data needed
-to re-check them.
+* **Compact** (arithmetic): `= expression   note` rows. The reducer rewrites
+  the tree one operation at a time, leftmost and innermost first; tree shape
+  encodes precedence. Each rewrite records an `Op` holding the exact operands
+  and result, and the note is generated from that record.
+* **Steps** (Solver): `Step n` blocks with the note above the expression,
+  `Problem` first and the answer set apart by a rule. Notes come from the
+  rule that was applied: the rewriter reports which algebraic rule it used,
+  the equation solver which balancing operation, the matrix engine which row
+  operation (with the full intermediate matrix), the calculus engine which
+  differentiation or integration rule.
+
+There is no step limit. Safety limits exist only to stop runaway rewriting
+(10,000 rewrites per expression) and absurd sizes (exponents, matrix
+dimensions), and they produce errors rather than truncated working.
+
+Irrational values stay symbolic: `sqrt(144) + 2 * pi` reduces to `12 + 2π`
+exactly, and only then does a labelled step per irrational atom switch to
+floating point. The answer shows both the exact form and the approximation.
 
 ## Verification
 
-`Verification` has four states: `Verified`, `ApproximatelyChecked`,
-`Unverified`, `Failed`. Implemented checks for arithmetic:
+`Verification` has four states: `Verified` (exact, independent), `ApproximatelyChecked`
+(agreement within tolerance), `Unverified` (no independent check exists) and
+`Failed`. A result is only `Verified` when every check was exact.
 
-1. Every recorded operation is re-checked exactly with its inverse
-   (`a + b = c` checked as `c - b = a`; powers re-checked by repeated
-   multiplication instead of the evaluator's exponentiation).
-2. The original input is re-evaluated in `f64` and compared with a relative
-   tolerance of 1e-9. A disagreement is `Failed`.
-
-Planned per discipline: substitute solutions into original equations, verify
-matrix results via properties (`A·A⁻¹ = I`), unit/dimension consistency,
-exact-vs-numeric comparison. `ApproximatelyChecked` is for results only
-verifiable numerically; `Unverified` for results with no independent check.
-Domain errors (division by zero, `0^0`) are raised during evaluation.
+| Engine | Independent check |
+|---|---|
+| Arithmetic | Each operation re-checked with its inverse in exact arithmetic (powers by repeated multiplication, roots by raising back, factorials by a descending product); whole input re-evaluated by a separate `f64` evaluator; unit dimensions checked per operation. Transcendental values are compared with a second `f64` implementation, so they are `ApproximatelyChecked`. |
+| Simplify / expand | Both forms converted to polynomials and compared exactly; otherwise sampled at points (`ApproximatelyChecked`). |
+| Factor | Factors multiplied back and compared with the original polynomial. |
+| Equations | Solutions substituted into the original equation: exactly for rational roots and for roots of the form `p + q√m` (arithmetic in ℚ(√m)); numerically for numerical roots. |
+| Systems | Solution (or the parametric family) substituted into every original equation. |
+| Matrices | `A·A⁻¹ = I`; determinant against cofactor expansion; products against `(BᵀAᵀ)ᵀ`; row-reduction by echelon structure, row-space containment and rank; `A·x = b`. |
+| Vectors | Perpendicularity of the cross product, anticommutativity, re-summed dot products, `atan2` for angles. |
+| Calculus | Derivatives against polynomial derivatives or central differences; integrals by differentiating the result; definite integrals against Simpson's rule; limits by sampling both sides. |
+| Formulas | Dimension of the result; every value, including the answer, substituted into the original equation. The rearrangements themselves are tested against consistent sample values. |
+| Statistics | Different formulas or properties (deviations sum to zero, shortcut variance formula, recounting). |
 
 ## Auto
 
 A closed, deterministic set of behaviors (see `auto.rs`):
 
-1. Shorthand syntax: `20% of 50`, implicit multiplication `2(3 + 4)`.
-2. Relative percent: `200 + 10%` is `200 + (10% of 200)`.
-3. Mode suggestions after a failure that a mode change would fix.
+1. Shorthand syntax: `20% of 50`, implicit multiplication `2x`, `2(3 + 4)`, and `to`/`in` for conversions.
+2. Relative percent: `200 + 10%` is `200 + (10% of 200)`, shown as its own labelled step.
+3. Expressions with unknowns in Solver mode are simplified.
+4. Mode suggestions after a failure that a mode change would fix.
 
-Planned: recognizing supported unit-conversion phrases. Auto OFF never changes
-arithmetic: `%` always means `/100`, shorthand is a syntax error, no
-suggestions. Every Auto rewrite appears as its own labeled step.
+Auto OFF never changes arithmetic: `%` always means `/100`, shorthand is a
+syntax error (with a hint when Auto would have understood it), and no
+suggestions are made. All Solver commands and `convert(...)` work with Auto off.
 
 ## Interface
 
 Hybrid CLI: banner, then a `calc>` prompt in native scrollback. No fullscreen
-UI. `calc-nexus "<expr>"` runs once and exits (non-zero on error).
-
-Colors follow the palette: orange for prompt and highlights, warm light for
-expressions, steel for supporting text, rust red for errors, slate for rules.
-Color depth is detected (`NO_COLOR`, `TERM`, `COLORTERM`, TTY) with truecolor,
-256-color, 16-color and none; Unicode symbols (`× ÷ − ≈ ✓ ─`) fall back to
-ASCII (`* / - ~= OK -`). `color` and `unicode` settings force either way.
+UI. `calc-nexus "<expr>"` runs once and exits (non-zero on error). Colors
+follow the Industrial Forge palette with truecolor, 256-color, 16-color and
+no-color fallbacks; Unicode symbols fall back to ASCII.

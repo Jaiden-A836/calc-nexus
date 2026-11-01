@@ -209,7 +209,8 @@ pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
 
 /// Exact non-integers read best as fractions unless the user typed decimals or percentages.
 pub fn prefers_fractions(input: &str, expr: &Expr) -> bool {
-    !input.contains('.') && !expr.any(|e| matches!(e, Expr::Percent(_)))
+    !input.contains('.')
+        && !expr.any(|e| matches!(e, Expr::Percent(_) | Expr::Qty(..) | Expr::Convert(..)))
 }
 
 fn restricted(name: &str, required: Mode, current: Mode) -> CalcError {
@@ -240,7 +241,10 @@ fn check_mode(expr: &Expr, ctx: &Context<'_>) -> Result<(), CalcError> {
             None if known => {}
             None => {
                 let call = expr.any(|e| matches!(e, Expr::Call { name: n, .. } if n == name));
-                if call || ctx.vars.contains_key(name) {
+                if ctx.vars.contains_key(name) {
+                    continue;
+                }
+                if call {
                     return Err(EvalError::UnknownName(name.to_string()).into());
                 }
                 if ctx.mode < Mode::Solver {

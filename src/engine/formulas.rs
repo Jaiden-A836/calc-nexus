@@ -18,7 +18,7 @@ use crate::units::{Dim, Unit, dim_name};
 use crate::value::{Scalar, Value};
 use crate::verify::close;
 
-use super::algebra::steps_solution;
+use super::algebra::{push_reduction, steps_solution};
 use super::arithmetic::{Env, simplify as reduce_arithmetic};
 use super::matrix::combine;
 
@@ -659,14 +659,7 @@ struct Given {
 }
 
 fn qty_expr(v: &Value) -> Expr {
-    let e = Expr::from_value(v);
-    if matches!(e, Expr::Qty(..))
-        || matches!(&e, Expr::Num(n) if n < &num_rational::BigRational::from_integer(0.into()))
-    {
-        Expr::group(e)
-    } else {
-        e
-    }
+    Expr::from_value(v)
 }
 
 pub fn formula_command(
@@ -885,14 +878,13 @@ pub fn formula_command(
         "Substitute the given values (with their units)",
     ));
     let reduced = reduce_arithmetic(&substituted, &env)?;
-    for s in reduced.steps {
-        if let Item::Expr(e) = s.item {
-            steps.push(Step {
-                item: Item::Equation(label.clone(), e),
-                op: s.op,
-            });
-        }
-    }
+    push_reduction(
+        &mut steps,
+        &label,
+        &substituted,
+        reduced.steps.clone(),
+        fractions,
+    );
 
     // The answer, expressed in the variable's own unit (for example J, not kg*km^2/h^2).
     let mut result_value = match &reduced.answer {

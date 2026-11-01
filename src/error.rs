@@ -33,7 +33,7 @@ pub enum EvalError {
     ZeroToNegative,
     #[error("fractional exponents are not supported yet")]
     FractionalExponent,
-    #[error("exponent {0} is too large to evaluate exactly")]
+    #[error("the value {0} is too large to evaluate exactly")]
     ExponentTooLarge(String),
     #[error("{name} requires {required} mode (current mode: {current})")]
     ModeRestricted {

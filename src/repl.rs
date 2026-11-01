@@ -14,7 +14,6 @@ use rustyline::{Context, Editor, Helper};
 
 use crate::command::COMMAND_NAMES;
 use crate::config;
-use crate::mode::Mode;
 use crate::session::{Reply, Session};
 use crate::terminal::ColorLevel;
 use crate::theme::{Role, paint};
@@ -29,6 +28,20 @@ struct NexusHelper {
 impl Helper for NexusHelper {}
 impl Validator for NexusHelper {}
 
+/// Words that can follow a command, for completion.
+fn command_arguments(command: &str) -> Vec<String> {
+    let words: &[&str] = match command {
+        "/mode" => &["simple", "scientific", "solver"],
+        "/auto" | "/steps" => &["on", "off"],
+        "/angle" => &["degrees", "radians"],
+        "/format" => &["standard", "scientific"],
+        "/color" => &["auto", "on", "off"],
+        "/history" => &["clear"],
+        _ => &[],
+    };
+    words.iter().map(|w| (*w).to_string()).collect()
+}
+
 impl Completer for NexusHelper {
     type Candidate = Pair;
 
@@ -39,20 +52,30 @@ impl Completer for NexusHelper {
         _ctx: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
         let head = &line[..pos];
-        if !head.starts_with('/') {
-            return Ok((pos, Vec::new()));
-        }
-        let (start, candidates): (usize, Vec<String>) = match head.split_once(char::is_whitespace) {
-            None => (1, COMMAND_NAMES.iter().map(|c| c.to_string()).collect()),
-            Some((command, rest)) => {
-                let start = pos - rest.trim_start().len();
-                let options = match command {
-                    "/mode" => Mode::ALL.iter().map(|m| m.name().to_lowercase()).collect(),
-                    "/auto" => vec!["on".into(), "off".into()],
-                    _ => Vec::new(),
-                };
-                (start, options)
+        let (start, candidates): (usize, Vec<String>) = if head.starts_with('/') {
+            match head.split_once(char::is_whitespace) {
+                None => (1, COMMAND_NAMES.iter().map(|c| (*c).to_string()).collect()),
+                Some((command, rest)) => {
+                    (pos - rest.trim_start().len(), command_arguments(command))
+                }
             }
+        } else {
+            // Function, command and formula names, once two letters have been typed.
+            let start = head
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(0, |i| {
+                    i + head[i..].chars().next().map_or(1, char::len_utf8)
+                });
+            if pos - start < 2 {
+                return Ok((pos, Vec::new()));
+            }
+            (
+                start,
+                crate::mode::all_names()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
         };
         let prefix = head[start..].to_lowercase();
         let pairs = candidates

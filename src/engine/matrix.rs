@@ -11,7 +11,7 @@ use crate::render::rational_text;
 use crate::solution::{Answer, Item, Layout, Solution, Step, Verification};
 use crate::value::Value;
 
-use super::algebra::steps_solution;
+use super::algebra::{push_reduction, steps_solution};
 use super::arithmetic::{Env, simplify as reduce_arithmetic};
 use super::equation::split_square;
 use super::poly::Poly;
@@ -257,11 +257,17 @@ fn label(name: &str, item: Item) -> Item {
 /// Combines several checks: the weakest result wins.
 pub fn combine(checks: Vec<Verification>) -> Verification {
     let mut exact = 0;
+    let mut details: Vec<String> = Vec::new();
     let mut approx = Vec::new();
     for c in checks {
         match c {
             Verification::Failed(w) => return Verification::Failed(w),
-            Verification::Verified(_) => exact += 1,
+            Verification::Verified(d) => {
+                exact += 1;
+                if !details.contains(&d) {
+                    details.push(d);
+                }
+            }
             Verification::ApproximatelyChecked(d) => approx.push(d),
             Verification::Unverified(_) => {}
         }
@@ -269,7 +275,7 @@ pub fn combine(checks: Vec<Verification>) -> Verification {
     if let Some(d) = approx.first() {
         Verification::ApproximatelyChecked(d.clone())
     } else if exact > 0 {
-        Verification::Verified(format!("{exact} independent exact check(s) passed"))
+        Verification::Verified(details.join("; "))
     } else {
         Verification::Unverified("no independent check was available".into())
     }
@@ -811,14 +817,13 @@ impl<'a> Matrices<'a> {
                 auto: false,
             },
         )?;
-        for s in reduced.steps {
-            if let Item::Expr(e) = s.item {
-                self.steps.push(Step {
-                    item: Item::Equation(label_expr.clone(), e),
-                    op: s.op,
-                });
-            }
-        }
+        push_reduction(
+            &mut self.steps,
+            &label_expr,
+            &expr,
+            reduced.steps,
+            self.fractions,
+        );
         match reduced.answer {
             Answer::Value(v) => v
                 .as_rational()
@@ -1484,6 +1489,15 @@ impl<'a> Matrices<'a> {
     }
 }
 
+/// Parentheses around fractions and negative numbers in a note.
+fn paren(text: &str) -> String {
+    if text.contains('/') || text.starts_with('-') {
+        format!("({text})")
+    } else {
+        text.to_string()
+    }
+}
+
 fn vtext(v: &[BigRational], fractions: bool) -> String {
     format!(
         "[{}]",
@@ -1575,16 +1589,7 @@ impl Elimination {
                 let note = if pivot == q(-1) {
                     format!("R{} -> -R{}", row + 1, row + 1)
                 } else {
-                    format!(
-                        "R{} -> R{} / {}",
-                        row + 1,
-                        row + 1,
-                        if pivot.is_negative() {
-                            format!("({})", t(&pivot))
-                        } else {
-                            t(&pivot)
-                        }
-                    )
+                    format!("R{} -> R{} / {}", row + 1, row + 1, paren(&t(&pivot)))
                 };
                 steps.push(Step::note(self.show(), note));
             }
@@ -1607,7 +1612,7 @@ impl Elimination {
                 let coef = if mag.is_one() {
                     String::new()
                 } else {
-                    format!("{} * ", t(&mag))
+                    format!("{} * ", paren(&t(&mag)))
                 };
                 steps.push(Step::note(
                     self.show(),
@@ -1654,7 +1659,7 @@ impl Elimination {
                 let coef = if mag.is_one() {
                     String::new()
                 } else {
-                    format!("{} * ", t(&mag))
+                    format!("{} * ", paren(&t(&mag)))
                 };
                 steps.push(Step::note(
                     self.show(),

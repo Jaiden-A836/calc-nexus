@@ -66,6 +66,30 @@ pub fn push_rewrites(
     last
 }
 
+/// Appends the steps of an arithmetic reduction as `label = expression` lines,
+/// skipping a step whose text did not change (such as `15 ÷ 4` becoming `15/4`).
+pub fn push_reduction(
+    steps: &mut Vec<Step>,
+    label: &Expr,
+    start: &Expr,
+    reduced: Vec<Step>,
+    fractions: bool,
+) {
+    let mut shown = expr_text(start, fractions);
+    for s in reduced {
+        if let Item::Expr(e) = s.item {
+            let text = expr_text(&e, fractions);
+            if text != shown {
+                steps.push(Step {
+                    item: Item::Equation(label.clone(), e),
+                    op: s.op,
+                });
+                shown = text;
+            }
+        }
+    }
+}
+
 /// Rewrites both sides of an equation until no rule applies.
 pub fn simplify_sides(
     steps: &mut Vec<Step>,

@@ -38,7 +38,18 @@ step-recording reducer), and reuse mature crates for everything else
 | `symbolica` 3 | crates.io lists no standard license; it is distributed under its own terms (not verified here). Not assumed compatible with MIT. |
 | `cas-rs` 0.2, `mathcore` 0.3 | Early-stage CAS crates. Would not expose trustworthy steps. Re-evaluate before Solver work. |
 
-## Deferred decisions (Solver mode)
+## Outcome for Solver mode
+
+No new mathematics crate was added. The engines are small, purpose-built
+modules over `num-rational`/`num-bigint`/`num-integer` because they must expose
+their intermediate operations (see the key finding above):
+
+* a rational polynomial type and a rule-by-rule rewriter instead of a general CAS;
+* exact Gauss-Jordan over `BigRational` instead of `nalgebra` (which stays a candidate for future numeric-only work such as eigenvalues);
+* a runtime unit table with exact factors instead of `uom`;
+* rule-based differentiation and integration, with Simpson's rule and safeguarded Newton iteration for numerical work.
+
+## Original plan for Solver mode
 
 | Discipline | Plan |
 |---|---|

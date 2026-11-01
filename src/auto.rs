@@ -14,6 +14,7 @@
 
 use crate::error::{CalcError, EvalError};
 use crate::mode::Mode;
+use crate::parser::{ParseOptions, parse};
 
 /// Mode to suggest after a failure, if switching modes would help.
 pub fn suggest_mode(error: &CalcError) -> Option<Mode> {
@@ -23,9 +24,33 @@ pub fn suggest_mode(error: &CalcError) -> Option<Mode> {
     }
 }
 
+/// With Auto off, shorthand such as `2x` or `20% of 50` is a syntax error. If Auto would
+/// have understood the input, say so instead of leaving the user guessing.
+pub fn explain_when_off(input: &str, error: &CalcError) -> Option<String> {
+    if !matches!(error, CalcError::Parse(_)) {
+        return None;
+    }
+    let shorthand = ParseOptions {
+        shorthand: true,
+        units: true,
+    };
+    parse(input, shorthand).ok()?;
+    Some("Auto is OFF, so shorthand is not interpreted: write products with * and use explicit forms such as convert(...), or turn Auto on with /auto on.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explains_shorthand_only_when_auto_would_understand_it() {
+        let error = |input: &str| parse(input, ParseOptions::default()).unwrap_err();
+        let shorthand = CalcError::Parse(error("2x + 1"));
+        assert!(explain_when_off("2x + 1", &shorthand).is_some());
+        let nonsense = CalcError::Parse(error("2 + * 3"));
+        assert!(explain_when_off("2 + * 3", &nonsense).is_none());
+        assert!(explain_when_off("2x", &CalcError::Eval(EvalError::DivisionByZero)).is_none());
+    }
 
     #[test]
     fn suggests_required_mode_only_for_mode_errors() {

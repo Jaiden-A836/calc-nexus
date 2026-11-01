@@ -10,7 +10,7 @@ use crate::render::rational_text;
 use crate::solution::{Answer, Item, Solution, Step, Verification};
 use crate::value::Value;
 
-use super::algebra::steps_solution;
+use super::algebra::{push_reduction, steps_solution};
 use super::arithmetic::{Env, simplify as reduce_arithmetic};
 use super::matrix::exact_value;
 
@@ -66,14 +66,7 @@ fn reduce(steps: &mut Vec<Step>, label: &str, expr: Expr, lead: &str) -> Result<
             auto: false,
         },
     )?;
-    for s in reduced.steps {
-        if let Item::Expr(e) = s.item {
-            steps.push(Step {
-                item: Item::Equation(label.clone(), e),
-                op: s.op,
-            });
-        }
-    }
+    push_reduction(steps, &label, &expr, reduced.steps, true);
     Ok(reduced.answer)
 }
 

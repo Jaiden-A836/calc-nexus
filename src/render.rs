@@ -370,9 +370,14 @@ impl Renderer {
         let first = self.item_lines(&s.input).join(" ");
         let mut rows: Vec<(String, Option<String>)> = vec![(format!("  {first}"), None)];
         if show_steps {
+            let mut shown = first.clone();
             for Step { item, op } in &s.steps {
                 let text = self.item_lines(item).join(" ");
-                rows.push((format!("= {text}"), Some(self.note(op))));
+                // A step that changes nothing visible (such as dropping parentheses that stay) is skipped.
+                if text != shown {
+                    rows.push((format!("= {text}"), Some(self.note(op))));
+                    shown = text;
+                }
             }
         }
         let width = rows
@@ -440,7 +445,7 @@ impl Renderer {
                 continue;
             }
             n += 1;
-            if i > 0 && !matches!(s.steps[i - 1].op, Op::Section(_)) {
+            if i > 0 {
                 out.push(String::new());
             }
             let note = self.note(op);
@@ -595,14 +600,16 @@ impl Renderer {
         if !self.caps.unicode {
             return text.replace("+/-", "+-").replace('∫', "int ");
         }
-        text.replace(" * ", " × ")
+        let text = text
+            .replace(" * ", " × ")
             .replace(" / ", " ÷ ")
             .replace(" - ", " − ")
             .replace("+/-", "±")
             .replace("->", "→")
             .replace("<=", "≤")
             .replace(">=", "≥")
-            .replace("sqrt(", "√(")
+            .replace("sqrt(", "√(");
+        unary_minus(&text)
     }
 
     /// Writes an approximate number with at most 15 significant digits.
@@ -662,8 +669,22 @@ impl Renderer {
                     (BinOp::Add | BinOp::Sub, Some(a), Some(b)) => common_denominator(a, b),
                     _ => String::new(),
                 };
-                let right = if *op == BinOp::Pow { res(rhs) } else { v(rhs) };
-                format!("{}{symbol}{right} = {}{extra}", v(lhs), res(result))
+                let right = if *op == BinOp::Pow {
+                    let text = res(rhs);
+                    if text.contains('/') {
+                        format!("({text})")
+                    } else {
+                        text
+                    }
+                } else {
+                    v(rhs)
+                };
+                let left = if *op == BinOp::Pow && (lhs.unit.is_some() || res(lhs).contains('/')) {
+                    format!("({})", res(lhs))
+                } else {
+                    v(lhs)
+                };
+                format!("{left}{symbol}{right} = {}{extra}", res(result))
             }
             Op::Neg { value, result } => format!("negate {} = {}", v(value), res(result)),
             Op::Percent { value, result } => {
@@ -702,7 +723,7 @@ impl Renderer {
                 format!("{f} ({} : {})", to_display(a), to_display(b))
             }
             Op::Convert { from, to } => format!("convert {} = {}", v(from), res(to)),
-            Op::Unwrap => "remove parentheses".into(),
+            Op::Unwrap => "Remove the parentheses".into(),
             Op::Note(text) => self.fancy(text),
             Op::Section(title) => title.clone(),
         }
@@ -994,6 +1015,21 @@ fn juxtaposable(lhs: &Expr, rhs: &Expr) -> bool {
     lhs_ok && rhs_ok
 }
 
+/// Turns a minus sign that starts a number or group (not a hyphen in a word) into `−`.
+fn unary_minus(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in chars.iter().enumerate() {
+        let before = i.checked_sub(1).map(|j| chars[j]);
+        let after = chars.get(i + 1).copied();
+        let unary = *c == '-'
+            && before.is_none_or(|b| matches!(b, ' ' | '(' | '[' | ',' | '='))
+            && after.is_some_and(|a| a.is_alphanumeric() || a == '(');
+        out.push(if unary { '−' } else { *c });
+    }
+    out
+}
+
 /// Extra context for adding fractions whose denominators differ.
 fn common_denominator(a: &BigRational, b: &BigRational) -> String {
     if a.denom().is_one() || b.denom().is_one() || a.denom() == b.denom() {
@@ -1114,7 +1150,13 @@ mod tests {
         let sol = solve("5 - (0 - 3)", Context::new(Mode::Simple, true)).unwrap();
         assert!(r.solution(&sol, true).contains("= 5 - (-3)"));
         let sol = solve("(1/3)^2", Context::new(Mode::Simple, true)).unwrap();
-        assert!(r.solution(&sol, true).contains("= (1/3)^2"));
+        let text = r.solution(&sol, true);
+        assert!(
+            text.contains("(1/3)^2") && text.contains("Answer    1/9"),
+            "{text}"
+        );
+        // Dropping parentheses that stay on screen is not shown as a separate row.
+        assert_eq!(text.matches("(1/3)^2").count(), 2, "{text}");
     }
 
     #[test]

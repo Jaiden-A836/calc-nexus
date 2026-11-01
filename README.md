@@ -1,50 +1,75 @@
 # Calc-Nexus
 
 A lightweight, Rust-powered terminal calculator built for far more than basic
-arithmetic. It shows clear, line-by-line working with every answer and checks
-its results independently.
+arithmetic. Every calculation shows clear, line-by-line working and a distinct
+answer, and every result is checked by an independent method.
 
-> **Status: foundation.** Simple mode arithmetic works end to end. Scientific
-> and Solver modes are selectable, but their functions are not implemented yet
-> and report that clearly instead of guessing.
+```text
+calc> 2(x + 3) = 14
+Problem   Solve for x
+          2(x + 3) = 14
+
+Step 1    Divide both sides by 2
+          x + 3 = 14 / 2
+
+Step 2    Right side: 14 / 2 = 7
+          x + 3 = 7
+
+Step 3    Subtract 3 from both sides
+          x + 3 - 3 = 7 - 3
+
+Step 4    Left side: Combine the numbers: 3 - 3 = 0
+          x = 7 - 3
+
+Step 5    Right side: 7 - 3 = 4
+          x = 4
+──────────────────────────────────────
+Answer    x = 4
+Check     ✓ verified (substituting each solution into the original equation gives left side = right side exactly (1 checked))
+```
 
 ## Features
 
-- Exact arithmetic with big rationals: `0.1 + 0.2` is exactly `0.3`, `1/3` stays `1/3`.
-- Vertical working, one operation per line, then a distinct answer.
-- Independent verification of each result (inverse operations plus a floating-point cross-check).
-- Hybrid CLI: continuous prompt in normal terminal scrollback, with history and tab completion.
-- `Auto` setting for natural shorthand (`20% of 50`, `200 + 10%`, `2(3 + 4)`).
-- Industrial Forge theme with fallbacks for limited color and Unicode terminals.
+- **Exact arithmetic.** Big rationals: `0.1 + 0.2` is exactly `0.3`, `1/3` stays `1/3`, and irrational values such as `sqrt(2)` or `pi` stay symbolic until approximated in a labelled step.
+- **Working you can copy.** One operation per line, as many lines as the problem needs, answer set apart. Working is generated from the operations actually performed, never reconstructed from the answer.
+- **Honest verification.** Each result is re-checked by an independent method (inverse operations, substitution, matrix identities, dimension checks, numerical cross-checks). The check line says `verified`, `approximately checked`, `not independently verified`, or `CHECK FAILED`.
+- **Units.** Quantities such as `5 km`, `36 km/h`, `10 N / 5 kg` are carried through the working, converted exactly, and rejected when dimensions do not match.
+- **Hybrid CLI.** A persistent prompt in normal terminal scrollback, with history, tab completion, and persisted settings. No fullscreen UI.
+- **Auto.** A small, deterministic set of conveniences (`20% of 50`, `200 + 10%`, `2x`, `5 km to m`, mode suggestions). Auto OFF disables interpretation only; explicit forms still work and arithmetic never changes.
+- Industrial Forge theme, with fallbacks for limited color and Unicode terminals.
 
 ## Modes
 
-| Mode | Purpose | Status |
-|---|---|---|
-| Simple | Arithmetic, fractions, percentages, powers | Works (integer exponents) |
-| Scientific | Roots, trigonometry, logarithms, constants | Planned |
-| Solver | Algebra, matrices, calculus, physics, units | Planned |
+| Mode | What it does |
+|---|---|
+| Simple | Arithmetic, precedence, parentheses, decimals, fractions, percentages (`15% of 850`), ratios and proportions (`12:8`, `3:4 = x:20`), powers |
+| Scientific | Everything in Simple, plus roots, exponentials, logarithms, trigonometry and inverse trigonometry (degrees or radians), `pi` and `e`, factorials, scientific notation, exact special values |
+| Solver | Everything in Scientific, plus the disciplines below |
+
+### Solver disciplines
+
+| Area | Commands and examples |
+|---|---|
+| Algebra | `simplify(...)`, `expand((x+1)^3)`, `factor(x^2 - 9)`; linear, quadratic, higher-degree and transcendental equations: `2(x+3) = 14`, `x^2 - 5x + 6 = 0`, `solve(cos(x) = x)`; linear systems: `x + y = 3; x - y = 1` |
+| Matrices | `[[1,2],[3,4]] * [[5,6],[7,8]]`, `det`, `inv`, `transpose`, `rref`, `ref`, `rank`, `trace`, `identity(n)`, `linsolve(A, b)`, `M^n`; store with `A = [[1, 2], [3, 4]]` |
+| Vectors | `+`, `-`, scalar multiples, `dot`, `cross`, `mag`, `unit`, `angle`, `proj` |
+| Calculus | `diff(f, x)`, `diff(f, x, n)`, `integrate(f, x)`, `integrate(f, x, a, b)`, `limit(f, x, a)` (also `oo`, `left`, `right`) |
+| Physics | Formula library with givens, substitution and units: `newton2(m = 5 kg, a = 2 m/s^2)`, `kinetic_energy(...)`, `ohm(...)`; `/formulas` lists them all |
+| Geometry | `circle_area(r = 3 m)`, `pythagoras(a = 3, b = 4)`, `heron(...)`, volumes of spheres, cylinders, cones and boxes |
+| Statistics | `mean`, `median`, `mode`, `var`, `varp`, `stdev`, `stdevp`, `sum`, `range` |
+| Units | `5 km to m`, `100 degC to degF`, `convert(60 mph, kph)`, `dim(5 km / 2 h)`; `/units` lists them |
 
 ## Install and run
 
 Requires a recent stable Rust toolchain (edition 2024; developed with 1.98).
 
 ```bash
-cargo run --release
-cargo run --release -- "(1 + 2) * 3 / 4"
+cargo run --release                      # interactive session
+cargo run --release -- "(1 + 2) * 3 / 4" # one calculation, then exit
+cargo run --release -- -m solver "x^2 - 5x + 6 = 0"
 ```
 
-## Example
-
-```text
-calc> 200 + 10%
-  200 + 10%
-= 200 + 20    Auto: 10% of 200 = 20
-= 220         200 + 20 = 220
-
-Answer  220
-Check   ✓ verified (2 operations re-checked by inverse; floating-point cross-check agrees)
-```
+Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`, `--ascii`, `--config <path>`.
 
 ## Commands
 
@@ -52,28 +77,29 @@ Check   ✓ verified (2 operations re-checked by inverse; floating-point cross-c
 |---|---|
 | `/mode [simple\|scientific\|solver]` | Show or set the mode |
 | `/auto [on\|off]` | Show or set Auto |
-| `/precision [0-50]` | Show or set decimal places for approximations |
-| `/settings` | Show current settings |
-| `/help` | Show help |
-| `/quit` | Exit |
+| `/precision [0-50]` | Decimal places for approximations |
+| `/angle [degrees\|radians]` | Angle unit for trigonometry (calculus always uses radians) |
+| `/format [standard\|scientific]` | Write approximations normally or in e-notation |
+| `/steps [on\|off]` | Show or hide the line-by-line working |
+| `/color [auto\|on\|off]` | Color output (`NO_COLOR` is respected) |
+| `/settings` | Show all settings |
+| `/history [n\|clear]` | List calculations; re-run entry `n` |
+| `/vars` | List stored vectors and matrices |
+| `/units`, `/formulas` | List supported units and formulas |
+| `/clear`, `/help`, `/exit` | Clear the screen, help, quit |
 
-Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`,
-`--ascii`, `--config <path>`.
+Settings are saved to `config.toml` in the platform config directory (override with `--config` or `CALC_NEXUS_CONFIG`). Calculation history is saved to `history.txt` beside it (inputs only).
 
-## Configuration
+## Limitations
 
-Settings are saved to `config.toml` in the platform config directory
-(override with `--config` or `CALC_NEXUS_CONFIG`).
+Calc-Nexus covers a defined subset of each area and says so when input is outside it.
 
-```toml
-mode = "simple"
-auto = true
-precision = 10
-color = "auto"   # auto | always | never
-unicode = "auto" # auto | always | never
-```
-
-`NO_COLOR` is respected.
+- Approximate values use 64-bit floating point (about 15 significant digits), whatever the precision setting. Complex numbers are not supported; equations with no real solution report that and give the complex form as text.
+- Algebra works with rational coefficients. Equations have one unknown (several equations are solved as a linear system). Factoring finds common factors and rational roots, so a quartic such as `x^4 + 4` is reported as not fully factored. No inequalities.
+- Matrices have exact rational entries (no symbolic entries); no eigenvalues or decompositions.
+- Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals are not supported. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).
+- Units come from a fixed table. `degC`/`degF` support direct conversion only.
+- Physics and geometry use a fixed formula table; statistics are descriptive only.
 
 ## Development
 

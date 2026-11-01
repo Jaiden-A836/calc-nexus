@@ -109,6 +109,19 @@ pub const SOLVER_COMMANDS: &[&str] = &[
     "formulas",
 ];
 
+/// Every function, constant, command and formula name, for completion.
+pub fn all_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = SCIENTIFIC_FUNCTIONS
+        .iter()
+        .chain(SOLVER_COMMANDS)
+        .copied()
+        .collect();
+    names.extend(crate::engine::formulas::all().iter().map(|f| f.id));
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// True for names that are called like functions (`sin(x)`, `solve(...)`).
 pub fn is_function_name(name: &str) -> bool {
     (SCIENTIFIC_FUNCTIONS.contains(&name) && !is_constant(name))

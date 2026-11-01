@@ -960,10 +960,12 @@ pub fn integral_command(
                 Item::Expr(evaluated.clone()),
                 "Fundamental theorem of calculus: F(upper) - F(lower)",
             ));
-            let reduced = reduce_arithmetic(&evaluated, &RADIANS)?;
-            for s in reduced.steps {
-                steps.push(s);
-            }
+            let reduced = reduce_arithmetic(&evaluated, &RADIANS).map_err(|e| {
+                EvalError::Domain(format!(
+                    "the antiderivative cannot be evaluated at the bounds ({e}); the integral may be improper (a singularity at or inside the interval), which is not supported"
+                ))
+            })?;
+            steps.extend(reduced.steps);
             let numeric = float_eval(&evaluated, &BTreeMap::new(), &RADIANS);
             let check = definite_check(f, &var, lo, hi, numeric);
             verification = check;

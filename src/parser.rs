@@ -204,11 +204,17 @@ impl Parser {
                 rhs,
                 ..
             } => rhs,
+            Expr::Neg(inner) => inner,
             other => other,
         };
         matches!(
             tail,
-            Expr::Num(_) | Expr::Group(_) | Expr::Ident(_) | Expr::Call { .. } | Expr::Qty(..)
+            Expr::Num(_)
+                | Expr::Group(_)
+                | Expr::Ident(_)
+                | Expr::Call { .. }
+                | Expr::Qty(..)
+                | Expr::Binary { op: BinOp::Pow, .. }
         )
     }
 

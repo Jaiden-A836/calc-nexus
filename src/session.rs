@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::auto::suggest_mode;
 use crate::command::{Command, HistoryArg, parse_command};
 use crate::config::Settings;
-use crate::engine::{Context, Variables, formulas, solve};
+use crate::engine::{Context, Variables, formulas, solve, solve_full};
 use crate::error::CalcError;
 use crate::render::Renderer;
 use crate::solution::Solution;
@@ -111,8 +111,13 @@ impl Session {
 
     fn calculate(&mut self, line: &str) -> Reply {
         let r = self.renderer();
-        match self.solve(line) {
-            Ok(solution) => Reply::Output(r.solution(&solution, self.settings.steps)),
+        match solve_full(line, self.context()) {
+            Ok(outcome) => {
+                if let Some((name, value)) = outcome.assignment {
+                    self.vars.insert(name, value);
+                }
+                Reply::Output(r.solution(&outcome.solution, self.settings.steps))
+            }
             Err(error) => {
                 let suggestion = self.settings.auto.then(|| suggest_mode(&error)).flatten();
                 Reply::Error(r.calc_error(line, &error, suggestion))

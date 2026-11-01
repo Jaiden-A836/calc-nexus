@@ -593,7 +593,7 @@ impl Renderer {
     /// Converts the ASCII operators used in engine-written text to the theme's symbols.
     fn fancy(&self, text: &str) -> String {
         if !self.caps.unicode {
-            return text.replace("+/-", "+-");
+            return text.replace("+/-", "+-").replace('∫', "int ");
         }
         text.replace(" * ", " × ")
             .replace(" / ", " ÷ ")
@@ -908,10 +908,29 @@ impl Renderer {
                     BinOp::Add => (PLAIN, SIGNED, " + ".to_string()),
                     BinOp::Sub => (PLAIN, SIGNED, format!(" {} ", s.minus)),
                     BinOp::Mul => (PLAIN, TIGHT, format!(" {} ", s.times)),
-                    BinOp::Div => (TIGHT, TIGHT, format!(" {} ", s.divide)),
+                    BinOp::Div => (
+                        Slot {
+                            wrap_negative: false,
+                            wrap_fraction: true,
+                        },
+                        TIGHT,
+                        format!(" {} ", s.divide),
+                    ),
                     BinOp::Pow => (TIGHT, TIGHT, "^".to_string()),
                 };
-                format!("{}{}{}", self.fmt(lhs, left), text, self.fmt(rhs, right))
+                let mut right_text = self.fmt(rhs, right);
+                if *op == BinOp::Div
+                    && matches!(
+                        &**rhs,
+                        Expr::Binary {
+                            op: BinOp::Mul | BinOp::Div,
+                            ..
+                        }
+                    )
+                {
+                    right_text = format!("({right_text})");
+                }
+                format!("{}{}{}", self.fmt(lhs, left), text, right_text)
             }
         }
     }
@@ -920,6 +939,28 @@ impl Renderer {
 /// `2x`, `3(x + 1)`, `xy` and `2π` are written without a multiplication sign.
 fn juxtaposable(lhs: &Expr, rhs: &Expr) -> bool {
     let single = |name: &str| name.chars().count() == 1 || name == "pi";
+    // A product on the right is judged by its first factor, on the left by its last.
+    fn head(e: &Expr) -> &Expr {
+        match e {
+            Expr::Binary {
+                op: BinOp::Mul,
+                lhs,
+                ..
+            } => head(lhs),
+            other => other,
+        }
+    }
+    fn tail(e: &Expr) -> &Expr {
+        match e {
+            Expr::Binary {
+                op: BinOp::Mul,
+                rhs,
+                ..
+            } => tail(rhs),
+            other => other,
+        }
+    }
+    let (lhs, rhs) = (tail(lhs), head(rhs));
     let rhs_ok = match rhs {
         Expr::Ident(n) => single(n),
         Expr::Call { .. } | Expr::Group(_) => true,
@@ -927,19 +968,25 @@ fn juxtaposable(lhs: &Expr, rhs: &Expr) -> bool {
             op: BinOp::Pow,
             lhs,
             ..
-        } => matches!(&**lhs, Expr::Ident(n) if single(n)),
+        } => matches!(&**lhs, Expr::Ident(n) if single(n)) || matches!(&**lhs, Expr::Group(_)),
         _ => false,
     };
     let lhs_ok = match lhs {
         Expr::Num(n) => !n.is_negative() || rhs_ok,
-        Expr::Ident(n) => single(n) && !matches!(rhs, Expr::Call { .. }),
-        Expr::Group(_) => matches!(rhs, Expr::Group(_) | Expr::Ident(_)),
+        Expr::Ident(n) => {
+            single(n) && matches!(rhs, Expr::Ident(m) if m != n && m != "e")
+                || (single(n) && matches!(rhs, Expr::Group(_)))
+        }
+        Expr::Group(_) => {
+            matches!(rhs, Expr::Group(_) | Expr::Ident(_))
+                || matches!(rhs, Expr::Binary { op: BinOp::Pow, lhs, .. } if matches!(&**lhs, Expr::Group(_) | Expr::Ident(_)))
+        }
         Expr::Binary {
             op: BinOp::Pow,
             lhs,
             ..
         } => {
-            matches!(&**lhs, Expr::Ident(n) if single(n))
+            (matches!(&**lhs, Expr::Ident(n) if single(n)) || matches!(&**lhs, Expr::Group(_)))
                 && matches!(rhs, Expr::Ident(_) | Expr::Group(_))
         }
         _ => false,
@@ -987,6 +1034,24 @@ pub fn format_float(f: f64, precision: u32, notation: Notation) -> String {
         mantissa
     };
     format!("{mantissa}e{exp}")
+}
+
+/// An expression as plain ASCII text, for notes written by the engines.
+pub fn expr_text(expr: &Expr, fractions: bool) -> String {
+    Renderer {
+        fractions,
+        ..Renderer::new(Capabilities::PLAIN, 10)
+    }
+    .expr(expr)
+}
+
+/// A rational as plain text: an integer, a fraction or a decimal.
+pub fn rational_text(r: &BigRational, fractions: bool) -> String {
+    Renderer {
+        fractions,
+        ..Renderer::new(Capabilities::PLAIN, 10)
+    }
+    .rational_text(r)
 }
 
 #[cfg(test)]

@@ -1,12 +1,596 @@
 //! Formula library (physics and geometry) with givens, substitution and units.
+//!
+//! Each formula lists the variables it relates, their expected units, and a
+//! closed-form rearrangement for every variable that can be solved for. The
+//! rearrangements are checked in tests against a consistent set of sample
+//! values, and every answer is checked by substituting all values back into
+//! the original equation.
 
-/// A named formula that can be solved for any of its variables.
+use std::collections::BTreeMap;
+
+use crate::config::Angle;
+use crate::error::EvalError;
+use crate::expr::Expr;
+use crate::parser::{ParseOptions, parse};
+use crate::render::expr_text;
+use crate::solution::{Answer, Item, Op, Solution, Step, Verification};
+use crate::units::{Dim, Unit, dim_name};
+use crate::value::{Scalar, Value};
+use crate::verify::close;
+
+use super::algebra::steps_solution;
+use super::arithmetic::{Env, simplify as reduce_arithmetic};
+use super::matrix::combine;
+
+pub struct Var {
+    pub symbol: &'static str,
+    pub name: &'static str,
+    /// Expected unit (empty for a plain number).
+    pub unit: &'static str,
+    /// Value used when the user does not give one, such as standard gravity.
+    pub default: Option<&'static str>,
+}
+
 pub struct Formula {
     pub id: &'static str,
     pub title: &'static str,
+    pub category: &'static str,
+    pub equation: &'static str,
+    pub vars: &'static [Var],
+    /// `(variable, expression)` pairs: how to find each solvable variable.
+    pub solutions: &'static [(&'static str, &'static str)],
+    /// Values that satisfy the equation, used to test the rearrangements.
+    pub sample: &'static [(&'static str, f64)],
 }
 
-static FORMULAS: &[Formula] = &[];
+const fn v(symbol: &'static str, name: &'static str, unit: &'static str) -> Var {
+    Var {
+        symbol,
+        name,
+        unit,
+        default: None,
+    }
+}
+
+const G_STD: Var = Var {
+    symbol: "g",
+    name: "gravitational acceleration",
+    unit: "m/s^2",
+    default: Some("9.80665 m/s^2"),
+};
+
+static FORMULAS: &[Formula] = &[
+    // ----- kinematics -----
+    Formula {
+        id: "velocity",
+        title: "Final velocity with constant acceleration",
+        category: "motion",
+        equation: "v = u + a*t",
+        vars: &[
+            v("v", "final velocity", "m/s"),
+            v("u", "initial velocity", "m/s"),
+            v("a", "acceleration", "m/s^2"),
+            v("t", "time", "s"),
+        ],
+        solutions: &[
+            ("v", "u + a*t"),
+            ("u", "v - a*t"),
+            ("a", "(v - u)/t"),
+            ("t", "(v - u)/a"),
+        ],
+        sample: &[("v", 20.0), ("u", 5.0), ("a", 3.0), ("t", 5.0)],
+    },
+    Formula {
+        id: "displacement",
+        title: "Displacement with constant acceleration",
+        category: "motion",
+        equation: "s = u*t + a*t^2/2",
+        vars: &[
+            v("s", "displacement", "m"),
+            v("u", "initial velocity", "m/s"),
+            v("a", "acceleration", "m/s^2"),
+            v("t", "time", "s"),
+        ],
+        solutions: &[
+            ("s", "u*t + a*t^2/2"),
+            ("u", "(s - a*t^2/2)/t"),
+            ("a", "2*(s - u*t)/t^2"),
+        ],
+        sample: &[("s", 62.5), ("u", 5.0), ("a", 3.0), ("t", 5.0)],
+    },
+    Formula {
+        id: "velocity_squared",
+        title: "Velocity from displacement (no time)",
+        category: "motion",
+        equation: "v^2 = u^2 + 2*a*s",
+        vars: &[
+            v("v", "final velocity", "m/s"),
+            v("u", "initial velocity", "m/s"),
+            v("a", "acceleration", "m/s^2"),
+            v("s", "displacement", "m"),
+        ],
+        solutions: &[
+            ("v", "sqrt(u^2 + 2*a*s)"),
+            ("u", "sqrt(v^2 - 2*a*s)"),
+            ("a", "(v^2 - u^2)/(2*s)"),
+            ("s", "(v^2 - u^2)/(2*a)"),
+        ],
+        sample: &[("v", 20.0), ("u", 10.0), ("a", 3.0), ("s", 50.0)],
+    },
+    Formula {
+        id: "speed",
+        title: "Average speed",
+        category: "motion",
+        equation: "v = d/t",
+        vars: &[
+            v("v", "average speed", "m/s"),
+            v("d", "distance", "m"),
+            v("t", "time", "s"),
+        ],
+        solutions: &[("v", "d/t"), ("d", "v*t"), ("t", "d/v")],
+        sample: &[("v", 12.0), ("d", 60.0), ("t", 5.0)],
+    },
+    Formula {
+        id: "freefall_velocity",
+        title: "Speed of a falling object",
+        category: "motion",
+        equation: "v = g*t",
+        vars: &[v("v", "speed", "m/s"), G_STD, v("t", "time", "s")],
+        solutions: &[("v", "g*t"), ("t", "v/g")],
+        sample: &[("v", 49.0), ("g", 9.8), ("t", 5.0)],
+    },
+    Formula {
+        id: "freefall_height",
+        title: "Distance fallen from rest",
+        category: "motion",
+        equation: "h = g*t^2/2",
+        vars: &[v("h", "height fallen", "m"), G_STD, v("t", "time", "s")],
+        solutions: &[("h", "g*t^2/2"), ("t", "sqrt(2*h/g)")],
+        sample: &[("h", 122.5), ("g", 9.8), ("t", 5.0)],
+    },
+    // ----- forces -----
+    Formula {
+        id: "newton2",
+        title: "Newton's second law",
+        category: "force",
+        equation: "F = m*a",
+        vars: &[
+            v("F", "net force", "N"),
+            v("m", "mass", "kg"),
+            v("a", "acceleration", "m/s^2"),
+        ],
+        solutions: &[("F", "m*a"), ("m", "F/a"), ("a", "F/m")],
+        sample: &[("F", 10.0), ("m", 5.0), ("a", 2.0)],
+    },
+    Formula {
+        id: "weight",
+        title: "Weight",
+        category: "force",
+        equation: "W = m*g",
+        vars: &[v("W", "weight", "N"), v("m", "mass", "kg"), G_STD],
+        solutions: &[("W", "m*g"), ("m", "W/g")],
+        sample: &[("W", 49.0), ("m", 5.0), ("g", 9.8)],
+    },
+    Formula {
+        id: "friction",
+        title: "Friction force",
+        category: "force",
+        equation: "f = mu*N",
+        vars: &[
+            v("f", "friction force", "N"),
+            v("mu", "coefficient of friction", ""),
+            v("N", "normal force", "N"),
+        ],
+        solutions: &[("f", "mu*N"), ("mu", "f/N"), ("N", "f/mu")],
+        sample: &[("f", 12.0), ("mu", 0.4), ("N", 30.0)],
+    },
+    Formula {
+        id: "hooke",
+        title: "Hooke's law (spring force)",
+        category: "force",
+        equation: "F = k*x",
+        vars: &[
+            v("F", "spring force", "N"),
+            v("k", "spring constant", "N/m"),
+            v("x", "extension", "m"),
+        ],
+        solutions: &[("F", "k*x"), ("k", "F/x"), ("x", "F/k")],
+        sample: &[("F", 20.0), ("k", 200.0), ("x", 0.1)],
+    },
+    Formula {
+        id: "centripetal",
+        title: "Centripetal force",
+        category: "force",
+        equation: "F = m*v^2/r",
+        vars: &[
+            v("F", "centripetal force", "N"),
+            v("m", "mass", "kg"),
+            v("v", "speed", "m/s"),
+            v("r", "radius", "m"),
+        ],
+        solutions: &[
+            ("F", "m*v^2/r"),
+            ("m", "F*r/v^2"),
+            ("r", "m*v^2/F"),
+            ("v", "sqrt(F*r/m)"),
+        ],
+        sample: &[("F", 50.0), ("m", 2.0), ("v", 5.0), ("r", 1.0)],
+    },
+    Formula {
+        id: "gravitation",
+        title: "Newton's law of gravitation",
+        category: "force",
+        equation: "F = G*m1*m2/r^2",
+        vars: &[
+            v("F", "gravitational force", "N"),
+            Var {
+                symbol: "G",
+                name: "gravitational constant",
+                unit: "N*m^2/kg^2",
+                default: Some("6.6743e-11 N*m^2/kg^2"),
+            },
+            v("m1", "first mass", "kg"),
+            v("m2", "second mass", "kg"),
+            v("r", "distance between centres", "m"),
+        ],
+        solutions: &[
+            ("F", "G*m1*m2/r^2"),
+            ("m1", "F*r^2/(G*m2)"),
+            ("m2", "F*r^2/(G*m1)"),
+            ("r", "sqrt(G*m1*m2/F)"),
+        ],
+        sample: &[("F", 4.0), ("G", 1.0), ("m1", 2.0), ("m2", 8.0), ("r", 2.0)],
+    },
+    // ----- work, energy, power -----
+    Formula {
+        id: "work",
+        title: "Work done by a constant force",
+        category: "energy",
+        equation: "W = F*d",
+        vars: &[
+            v("W", "work", "J"),
+            v("F", "force along the motion", "N"),
+            v("d", "distance", "m"),
+        ],
+        solutions: &[("W", "F*d"), ("F", "W/d"), ("d", "W/F")],
+        sample: &[("W", 60.0), ("F", 12.0), ("d", 5.0)],
+    },
+    Formula {
+        id: "kinetic_energy",
+        title: "Kinetic energy",
+        category: "energy",
+        equation: "KE = m*v^2/2",
+        vars: &[
+            v("KE", "kinetic energy", "J"),
+            v("m", "mass", "kg"),
+            v("v", "speed", "m/s"),
+        ],
+        solutions: &[("KE", "m*v^2/2"), ("m", "2*KE/v^2"), ("v", "sqrt(2*KE/m)")],
+        sample: &[("KE", 25.0), ("m", 2.0), ("v", 5.0)],
+    },
+    Formula {
+        id: "potential_energy",
+        title: "Gravitational potential energy",
+        category: "energy",
+        equation: "PE = m*g*h",
+        vars: &[
+            v("PE", "potential energy", "J"),
+            v("m", "mass", "kg"),
+            G_STD,
+            v("h", "height", "m"),
+        ],
+        solutions: &[("PE", "m*g*h"), ("m", "PE/(g*h)"), ("h", "PE/(m*g)")],
+        sample: &[("PE", 98.0), ("m", 2.0), ("g", 9.8), ("h", 5.0)],
+    },
+    Formula {
+        id: "power",
+        title: "Power as work over time",
+        category: "energy",
+        equation: "P = W/t",
+        vars: &[
+            v("P", "power", "W"),
+            v("W", "work", "J"),
+            v("t", "time", "s"),
+        ],
+        solutions: &[("P", "W/t"), ("W", "P*t"), ("t", "W/P")],
+        sample: &[("P", 20.0), ("W", 100.0), ("t", 5.0)],
+    },
+    Formula {
+        id: "power_force",
+        title: "Power from force and velocity",
+        category: "energy",
+        equation: "P = F*v",
+        vars: &[
+            v("P", "power", "W"),
+            v("F", "force", "N"),
+            v("v", "speed", "m/s"),
+        ],
+        solutions: &[("P", "F*v"), ("F", "P/v"), ("v", "P/F")],
+        sample: &[("P", 60.0), ("F", 12.0), ("v", 5.0)],
+    },
+    // ----- momentum -----
+    Formula {
+        id: "momentum",
+        title: "Linear momentum",
+        category: "momentum",
+        equation: "p = m*v",
+        vars: &[
+            v("p", "momentum", "kg*m/s"),
+            v("m", "mass", "kg"),
+            v("v", "velocity", "m/s"),
+        ],
+        solutions: &[("p", "m*v"), ("m", "p/v"), ("v", "p/m")],
+        sample: &[("p", 15.0), ("m", 3.0), ("v", 5.0)],
+    },
+    Formula {
+        id: "impulse",
+        title: "Impulse of a constant force",
+        category: "momentum",
+        equation: "J = F*t",
+        vars: &[
+            v("J", "impulse", "kg*m/s"),
+            v("F", "force", "N"),
+            v("t", "time", "s"),
+        ],
+        solutions: &[("J", "F*t"), ("F", "J/t"), ("t", "J/F")],
+        sample: &[("J", 40.0), ("F", 8.0), ("t", 5.0)],
+    },
+    // ----- electricity -----
+    Formula {
+        id: "ohm",
+        title: "Ohm's law",
+        category: "electricity",
+        equation: "V = I*R",
+        vars: &[
+            v("V", "voltage", "V"),
+            v("I", "current", "A"),
+            v("R", "resistance", "ohm"),
+        ],
+        solutions: &[("V", "I*R"), ("I", "V/R"), ("R", "V/I")],
+        sample: &[("V", 12.0), ("I", 3.0), ("R", 4.0)],
+    },
+    Formula {
+        id: "electric_power",
+        title: "Electrical power",
+        category: "electricity",
+        equation: "P = V*I",
+        vars: &[
+            v("P", "power", "W"),
+            v("V", "voltage", "V"),
+            v("I", "current", "A"),
+        ],
+        solutions: &[("P", "V*I"), ("V", "P/I"), ("I", "P/V")],
+        sample: &[("P", 36.0), ("V", 12.0), ("I", 3.0)],
+    },
+    Formula {
+        id: "charge",
+        title: "Charge moved by a current",
+        category: "electricity",
+        equation: "Q = I*t",
+        vars: &[
+            v("Q", "charge", "C"),
+            v("I", "current", "A"),
+            v("t", "time", "s"),
+        ],
+        solutions: &[("Q", "I*t"), ("I", "Q/t"), ("t", "Q/I")],
+        sample: &[("Q", 15.0), ("I", 3.0), ("t", 5.0)],
+    },
+    Formula {
+        id: "resistors_series",
+        title: "Two resistors in series",
+        category: "electricity",
+        equation: "R = R1 + R2",
+        vars: &[
+            v("R", "total resistance", "ohm"),
+            v("R1", "first resistance", "ohm"),
+            v("R2", "second resistance", "ohm"),
+        ],
+        solutions: &[("R", "R1 + R2"), ("R1", "R - R2"), ("R2", "R - R1")],
+        sample: &[("R", 10.0), ("R1", 4.0), ("R2", 6.0)],
+    },
+    Formula {
+        id: "resistors_parallel",
+        title: "Two resistors in parallel",
+        category: "electricity",
+        equation: "R = R1*R2/(R1 + R2)",
+        vars: &[
+            v("R", "total resistance", "ohm"),
+            v("R1", "first resistance", "ohm"),
+            v("R2", "second resistance", "ohm"),
+        ],
+        solutions: &[
+            ("R", "R1*R2/(R1 + R2)"),
+            ("R1", "R*R2/(R2 - R)"),
+            ("R2", "R*R1/(R1 - R)"),
+        ],
+        sample: &[("R", 2.4), ("R1", 4.0), ("R2", 6.0)],
+    },
+    // ----- geometry -----
+    Formula {
+        id: "circle_area",
+        title: "Area of a circle",
+        category: "geometry",
+        equation: "A = pi*r^2",
+        vars: &[v("A", "area", "m^2"), v("r", "radius", "m")],
+        solutions: &[("A", "pi*r^2"), ("r", "sqrt(A/pi)")],
+        sample: &[("A", std::f64::consts::PI * 9.0), ("r", 3.0)],
+    },
+    Formula {
+        id: "circumference",
+        title: "Circumference of a circle",
+        category: "geometry",
+        equation: "C = 2*pi*r",
+        vars: &[v("C", "circumference", "m"), v("r", "radius", "m")],
+        solutions: &[("C", "2*pi*r"), ("r", "C/(2*pi)")],
+        sample: &[("C", 2.0 * std::f64::consts::PI * 3.0), ("r", 3.0)],
+    },
+    Formula {
+        id: "rectangle_area",
+        title: "Area of a rectangle",
+        category: "geometry",
+        equation: "A = l*w",
+        vars: &[
+            v("A", "area", "m^2"),
+            v("l", "length", "m"),
+            v("w", "width", "m"),
+        ],
+        solutions: &[("A", "l*w"), ("l", "A/w"), ("w", "A/l")],
+        sample: &[("A", 24.0), ("l", 6.0), ("w", 4.0)],
+    },
+    Formula {
+        id: "rectangle_perimeter",
+        title: "Perimeter of a rectangle",
+        category: "geometry",
+        equation: "P = 2*(l + w)",
+        vars: &[
+            v("P", "perimeter", "m"),
+            v("l", "length", "m"),
+            v("w", "width", "m"),
+        ],
+        solutions: &[("P", "2*(l + w)"), ("l", "P/2 - w"), ("w", "P/2 - l")],
+        sample: &[("P", 20.0), ("l", 6.0), ("w", 4.0)],
+    },
+    Formula {
+        id: "triangle_area",
+        title: "Area of a triangle",
+        category: "geometry",
+        equation: "A = b*h/2",
+        vars: &[
+            v("A", "area", "m^2"),
+            v("b", "base", "m"),
+            v("h", "height", "m"),
+        ],
+        solutions: &[("A", "b*h/2"), ("b", "2*A/h"), ("h", "2*A/b")],
+        sample: &[("A", 12.0), ("b", 6.0), ("h", 4.0)],
+    },
+    Formula {
+        id: "heron",
+        title: "Area of a triangle from its three sides (Heron)",
+        category: "geometry",
+        equation: "A = sqrt(((a + b + c)/2)*((a + b + c)/2 - a)*((a + b + c)/2 - b)*((a + b + c)/2 - c))",
+        vars: &[
+            v("A", "area", "m^2"),
+            v("a", "side a", "m"),
+            v("b", "side b", "m"),
+            v("c", "side c", "m"),
+        ],
+        solutions: &[(
+            "A",
+            "sqrt(((a + b + c)/2)*((a + b + c)/2 - a)*((a + b + c)/2 - b)*((a + b + c)/2 - c))",
+        )],
+        sample: &[("A", 6.0), ("a", 3.0), ("b", 4.0), ("c", 5.0)],
+    },
+    Formula {
+        id: "pythagoras",
+        title: "Pythagorean theorem",
+        category: "geometry",
+        equation: "c^2 = a^2 + b^2",
+        vars: &[
+            v("c", "hypotenuse", "m"),
+            v("a", "leg a", "m"),
+            v("b", "leg b", "m"),
+        ],
+        solutions: &[
+            ("c", "sqrt(a^2 + b^2)"),
+            ("a", "sqrt(c^2 - b^2)"),
+            ("b", "sqrt(c^2 - a^2)"),
+        ],
+        sample: &[("c", 5.0), ("a", 3.0), ("b", 4.0)],
+    },
+    Formula {
+        id: "trapezoid_area",
+        title: "Area of a trapezoid",
+        category: "geometry",
+        equation: "A = (a + b)*h/2",
+        vars: &[
+            v("A", "area", "m^2"),
+            v("a", "first parallel side", "m"),
+            v("b", "second parallel side", "m"),
+            v("h", "height", "m"),
+        ],
+        solutions: &[("A", "(a + b)*h/2"), ("h", "2*A/(a + b)")],
+        sample: &[("A", 20.0), ("a", 3.0), ("b", 7.0), ("h", 4.0)],
+    },
+    Formula {
+        id: "sphere_volume",
+        title: "Volume of a sphere",
+        category: "geometry",
+        equation: "V = 4*pi*r^3/3",
+        vars: &[v("V", "volume", "m^3"), v("r", "radius", "m")],
+        solutions: &[("V", "4*pi*r^3/3"), ("r", "cbrt(3*V/(4*pi))")],
+        sample: &[("V", 4.0 * std::f64::consts::PI * 8.0 / 3.0), ("r", 2.0)],
+    },
+    Formula {
+        id: "sphere_area",
+        title: "Surface area of a sphere",
+        category: "geometry",
+        equation: "A = 4*pi*r^2",
+        vars: &[v("A", "surface area", "m^2"), v("r", "radius", "m")],
+        solutions: &[("A", "4*pi*r^2"), ("r", "sqrt(A/(4*pi))")],
+        sample: &[("A", 4.0 * std::f64::consts::PI * 4.0), ("r", 2.0)],
+    },
+    Formula {
+        id: "cylinder_volume",
+        title: "Volume of a cylinder",
+        category: "geometry",
+        equation: "V = pi*r^2*h",
+        vars: &[
+            v("V", "volume", "m^3"),
+            v("r", "radius", "m"),
+            v("h", "height", "m"),
+        ],
+        solutions: &[
+            ("V", "pi*r^2*h"),
+            ("h", "V/(pi*r^2)"),
+            ("r", "sqrt(V/(pi*h))"),
+        ],
+        sample: &[
+            ("V", std::f64::consts::PI * 4.0 * 5.0),
+            ("r", 2.0),
+            ("h", 5.0),
+        ],
+    },
+    Formula {
+        id: "cone_volume",
+        title: "Volume of a cone",
+        category: "geometry",
+        equation: "V = pi*r^2*h/3",
+        vars: &[
+            v("V", "volume", "m^3"),
+            v("r", "radius", "m"),
+            v("h", "height", "m"),
+        ],
+        solutions: &[
+            ("V", "pi*r^2*h/3"),
+            ("h", "3*V/(pi*r^2)"),
+            ("r", "sqrt(3*V/(pi*h))"),
+        ],
+        sample: &[
+            ("V", std::f64::consts::PI * 4.0 * 6.0 / 3.0),
+            ("r", 2.0),
+            ("h", 6.0),
+        ],
+    },
+    Formula {
+        id: "box_volume",
+        title: "Volume of a box",
+        category: "geometry",
+        equation: "V = l*w*h",
+        vars: &[
+            v("V", "volume", "m^3"),
+            v("l", "length", "m"),
+            v("w", "width", "m"),
+            v("h", "height", "m"),
+        ],
+        solutions: &[
+            ("V", "l*w*h"),
+            ("l", "V/(w*h)"),
+            ("w", "V/(l*h)"),
+            ("h", "V/(l*w)"),
+        ],
+        sample: &[("V", 24.0), ("l", 4.0), ("w", 3.0), ("h", 2.0)],
+    },
+];
 
 pub fn all() -> &'static [Formula] {
     FORMULAS
@@ -14,4 +598,818 @@ pub fn all() -> &'static [Formula] {
 
 pub fn find(name: &str) -> Option<&'static Formula> {
     FORMULAS.iter().find(|f| f.id == name)
+}
+
+impl Formula {
+    fn var(&self, symbol: &str) -> Option<&Var> {
+        self.vars.iter().find(|v| v.symbol == symbol)
+    }
+
+    fn solution_for(&self, symbol: &str) -> Option<&'static str> {
+        self.solutions
+            .iter()
+            .find(|(s, _)| *s == symbol)
+            .map(|(_, e)| *e)
+    }
+}
+
+fn parse_text(text: &str) -> Expr {
+    parse(
+        text,
+        ParseOptions {
+            shorthand: true,
+            units: false,
+        },
+    )
+    .expect("formula table text parses")
+}
+
+/// The expected unit of a variable (`None` for plain numbers).
+fn expected_unit(var: &Var) -> Option<Unit> {
+    if var.unit.is_empty() {
+        return None;
+    }
+    let Ok(Expr::Qty(_, unit)) = parse(
+        &format!("1 {}", var.unit),
+        ParseOptions {
+            shorthand: false,
+            units: true,
+        },
+    ) else {
+        panic!("unit `{}` in the formula table parses", var.unit);
+    };
+    Some(unit)
+}
+
+/// The value of a given expression, with its units.
+fn evaluate_given(e: &Expr, env: &Env) -> Result<Value, EvalError> {
+    match reduce_arithmetic(e, env)?.answer {
+        Answer::Value(v) => Ok(v),
+        Answer::Symbolic { approx, .. } => Ok(Value::approx(approx)),
+        _ => Err(EvalError::Invalid(
+            "a given value must be a number, optionally with units".into(),
+        )),
+    }
+}
+
+struct Given {
+    value: Value,
+    shown: String,
+    note: Option<String>,
+}
+
+fn qty_expr(v: &Value) -> Expr {
+    let e = Expr::from_value(v);
+    if matches!(e, Expr::Qty(..))
+        || matches!(&e, Expr::Num(n) if n < &num_rational::BigRational::from_integer(0.into()))
+    {
+        Expr::group(e)
+    } else {
+        e
+    }
+}
+
+pub fn formula_command(
+    f: &'static Formula,
+    args: &[Expr],
+    fractions: bool,
+    angle: Angle,
+) -> Result<Solution, EvalError> {
+    let env = Env { angle, auto: false };
+    let mut givens: BTreeMap<String, Given> = BTreeMap::new();
+    let mut unknown: Option<String> = None;
+    for a in args {
+        match a {
+            Expr::Eq(l, r) => {
+                let Expr::Ident(sym) = &**l else {
+                    return Err(EvalError::Invalid(
+                        "give values as name = value, for example m = 5 kg".into(),
+                    ));
+                };
+                if f.var(sym).is_none() {
+                    return Err(EvalError::Invalid(format!(
+                        "`{sym}` is not a variable of {}; its variables are {}",
+                        f.id,
+                        f.vars
+                            .iter()
+                            .map(|v| v.symbol)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
+                let value = evaluate_given(r, &env)?;
+                givens.insert(
+                    sym.clone(),
+                    Given {
+                        value,
+                        shown: expr_text(r, fractions),
+                        note: None,
+                    },
+                );
+            }
+            Expr::Ident(sym) if f.var(sym).is_some() => unknown = Some(sym.clone()),
+            other => {
+                return Err(EvalError::Invalid(format!(
+                    "unexpected argument `{}`; give values as name = value",
+                    expr_text(other, fractions)
+                )));
+            }
+        }
+    }
+    // Defaults for constants that were not given.
+    for var in f.vars {
+        if let Some(default) = var.default
+            && !givens.contains_key(var.symbol)
+            && unknown.as_deref() != Some(var.symbol)
+        {
+            let e = parse(
+                default,
+                ParseOptions {
+                    shorthand: false,
+                    units: true,
+                },
+            )
+            .expect("default parses");
+            let value = evaluate_given(&e, &env)?;
+            givens.insert(
+                var.symbol.to_string(),
+                Given {
+                    value,
+                    shown: default.to_string(),
+                    note: Some(format!("default {}", var.name)),
+                },
+            );
+        }
+    }
+    let missing: Vec<&str> = f
+        .vars
+        .iter()
+        .map(|v| v.symbol)
+        .filter(|s| !givens.contains_key(*s))
+        .collect();
+    let unknown = match (unknown, missing.as_slice()) {
+        (Some(u), _) => {
+            givens.remove(&u);
+            u
+        }
+        (None, [only]) => (*only).to_string(),
+        (None, []) => {
+            return Err(EvalError::Invalid(
+                "every variable has a value; leave out the one you want to find".into(),
+            ));
+        }
+        (None, many) => {
+            return Err(EvalError::Invalid(format!(
+                "give a value for every variable except the one to find; missing: {}",
+                many.join(", ")
+            )));
+        }
+    };
+    if let Some(extra) = f
+        .vars
+        .iter()
+        .map(|v| v.symbol)
+        .find(|s| *s != unknown && !givens.contains_key(*s))
+    {
+        return Err(EvalError::Invalid(format!(
+            "a value for {extra} is needed to find {unknown}"
+        )));
+    }
+    let solution_text = f.solution_for(&unknown).ok_or_else(|| {
+        EvalError::Unsupported(format!(
+            "{} cannot be found from {} with a closed-form rearrangement here; it can be solved for: {}",
+            unknown,
+            f.id,
+            f.solutions.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(", ")
+        ))
+    })?;
+
+    // Units: check dimensions, assume SI for bare numbers (and say so).
+    let geometry_unitless =
+        f.category == "geometry" && givens.values().all(|g| g.value.unit.is_none());
+    for var in f.vars {
+        let Some(given) = givens.get_mut(var.symbol) else {
+            continue;
+        };
+        let Some(expected) = expected_unit(var) else {
+            continue;
+        };
+        match &given.value.unit {
+            Some(u) if u.dim() != expected.dim() => {
+                return Err(EvalError::IncompatibleUnits(format!(
+                    "{} ({}) must be a {} (like {}), but {} is a {}",
+                    var.symbol,
+                    var.name,
+                    dim_name(&expected.dim()),
+                    var.unit,
+                    given.shown,
+                    dim_name(&u.dim())
+                )));
+            }
+            Some(_) => {}
+            None if geometry_unitless => {}
+            None if f.category == "geometry" => {
+                return Err(EvalError::IncompatibleUnits(format!(
+                    "{} has no unit while other values do; give units on every length so the working stays consistent",
+                    var.symbol
+                )));
+            }
+            None => {
+                given.value.unit = Some(expected);
+                given.note = Some(format!("no unit given; assumed {}", var.unit));
+            }
+        }
+    }
+
+    let solution_expr = parse_text(solution_text);
+    let (var_name, var_unit) = f
+        .var(&unknown)
+        .map(|v| (v.name, expected_unit(v)))
+        .expect("unknown is a variable");
+
+    let mut steps = Vec::new();
+    steps.push(Step::section(
+        "Formula",
+        Item::Text(format!(
+            "{}   ({})",
+            f.equation.replace('*', " * "),
+            f.title
+        )),
+    ));
+    let mut lines = Vec::new();
+    for var in f.vars {
+        if let Some(g) = givens.get(var.symbol) {
+            let note = g
+                .note
+                .as_ref()
+                .map(|n| format!("   ({n})"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{} = {}{note}   [{}]",
+                var.symbol,
+                expr_text(&qty_text(&g.value), fractions),
+                var.name
+            ));
+        }
+    }
+    steps.push(Step::section("Givens", Item::Text(lines.join("\n"))));
+    steps.push(Step::section(
+        "Find",
+        Item::Text(format!(
+            "{unknown}   [{var_name}{}]",
+            var_unit
+                .as_ref()
+                .map(|u| format!(", in {}", u.display(false)))
+                .unwrap_or_default()
+        )),
+    ));
+    let isolated = f.equation.split('=').next().map(str::trim) == Some(unknown.as_str());
+    steps.push(Step::note(
+        Item::Equation(Expr::var(&unknown), solution_expr.clone()),
+        if isolated {
+            format!("The formula already gives {unknown}")
+        } else {
+            format!("Rearrange the formula to solve for {unknown}")
+        },
+    ));
+    // Substitute.
+    let mut substituted = solution_expr.clone();
+    for var in f.vars {
+        if let Some(g) = givens.get(var.symbol) {
+            substituted = substituted.substitute(var.symbol, &qty_expr(&g.value));
+        }
+    }
+    let label = Expr::var(&unknown);
+    steps.push(Step::note(
+        Item::Equation(label.clone(), substituted.clone()),
+        "Substitute the given values (with their units)",
+    ));
+    let reduced = reduce_arithmetic(&substituted, &env)?;
+    for s in reduced.steps {
+        if let Item::Expr(e) = s.item {
+            steps.push(Step {
+                item: Item::Equation(label.clone(), e),
+                op: s.op,
+            });
+        }
+    }
+
+    // The answer, expressed in the variable's own unit (for example J, not kg*km^2/h^2).
+    let mut result_value = match &reduced.answer {
+        Answer::Value(v) => v.clone(),
+        Answer::Symbolic { approx, .. } => Value::approx(*approx),
+        _ => {
+            return Err(EvalError::Invalid(
+                "the formula did not produce a number".into(),
+            ));
+        }
+    };
+    if let (Some(have), Some(want)) = (&result_value.unit, &var_unit)
+        && have != want
+        && have.dim() == want.dim()
+    {
+        let converted = super::arithmetic::convert_value(&result_value, want)?;
+        steps.push(Step {
+            item: Item::Equation(label.clone(), Expr::from_value(&converted)),
+            op: Op::Convert {
+                from: result_value.clone(),
+                to: converted.clone(),
+            },
+        });
+        result_value = converted;
+    }
+    let mut items = Vec::new();
+    match (&reduced.answer, &reduced.exact_form) {
+        _ if result_value.is_exact() => items.push(Item::Equation(
+            label.clone(),
+            Expr::from_value(&result_value),
+        )),
+        (_, exact) => {
+            if let Some(exact) = exact {
+                items.push(Item::Equation(label.clone(), exact.clone()));
+            }
+            items.push(Item::Approx {
+                label: Some(unknown.clone()),
+                value: result_value.scalar.to_f64(),
+                unit: result_value.unit.clone(),
+            });
+        }
+    }
+
+    // Verification: dimensions, then substitute everything into the original equation.
+    let mut checks = Vec::new();
+    if let (Some(u), Some(expected)) = (&result_value.unit, &var_unit) {
+        checks.push(if u.dim() == expected.dim() {
+            Verification::Verified(format!(
+                "the result has the dimension of {}",
+                dim_name(&expected.dim())
+            ))
+        } else {
+            Verification::Failed(format!(
+                "the result has the dimension of {}, expected {}",
+                dim_name(&u.dim()),
+                dim_name(&expected.dim())
+            ))
+        });
+    }
+    checks.push(check_equation(f, &givens, &unknown, &result_value, &env));
+    let verification = combine(checks);
+
+    let mut s = steps_solution(
+        &format!("{} ({})", f.title, f.id),
+        Item::Text(format!(
+            "{}\n{}",
+            f.equation.replace('*', " * "),
+            args.iter()
+                .map(|a| expr_text(a, fractions))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        steps,
+        Answer::Items(items),
+        verification,
+        fractions,
+    );
+    if f.category == "geometry" && geometry_unitless {
+        s.notices
+            .push("No units were given, so the result is a plain number.".into());
+    }
+    Ok(s)
+}
+
+fn qty_text(v: &Value) -> Expr {
+    Expr::from_value(v)
+}
+
+/// Puts every value, including the result, into the original equation and compares the sides.
+fn check_equation(
+    f: &Formula,
+    givens: &BTreeMap<String, Given>,
+    unknown: &str,
+    result: &Value,
+    env: &Env,
+) -> Verification {
+    let Some((l, r)) = f.equation.split_once('=') else {
+        return Verification::Unverified("formula has no equation".into());
+    };
+    let mut values: BTreeMap<String, Value> = givens
+        .iter()
+        .map(|(k, g)| (k.clone(), g.value.clone()))
+        .collect();
+    values.insert(unknown.to_string(), result.clone());
+    let eval = |text: &str| -> Option<Value> {
+        let mut e = parse_text(text);
+        for (name, v) in &values {
+            e = e.substitute(name, &qty_expr(v));
+        }
+        match reduce_arithmetic(&e, env).ok()?.answer {
+            Answer::Value(v) => Some(v),
+            Answer::Symbolic { approx, .. } => Some(Value::approx(approx)),
+            _ => None,
+        }
+    };
+    let (Some(a), Some(b)) = (eval(l), eval(r)) else {
+        return Verification::Unverified(
+            "the original equation could not be evaluated with these values".into(),
+        );
+    };
+    let dims_equal = a.unit.as_ref().map(Unit::dim) == b.unit.as_ref().map(Unit::dim)
+        || (a.unit.is_none() && b.unit.is_none());
+    if !dims_equal {
+        return Verification::Failed(
+            "the two sides of the equation have different dimensions".into(),
+        );
+    }
+    let si = |v: &Value| match (&v.scalar, &v.unit) {
+        (Scalar::Exact(x), Some(u)) => Some(crate::value::ratio_to_f64(&(x * u.factor()))),
+        (s, Some(u)) => Some(s.to_f64() * crate::value::ratio_to_f64(&u.factor())),
+        (s, None) => Some(s.to_f64()),
+    };
+    let exact_equal = match (&a.scalar, &b.scalar, &a.unit, &b.unit) {
+        (Scalar::Exact(x), Scalar::Exact(y), ua, ub) => {
+            let fa = ua.as_ref().map_or_else(
+                || num_rational::BigRational::from_integer(1.into()),
+                Unit::factor,
+            );
+            let fb = ub.as_ref().map_or_else(
+                || num_rational::BigRational::from_integer(1.into()),
+                Unit::factor,
+            );
+            Some(x * fa == y * fb)
+        }
+        _ => None,
+    };
+    match exact_equal {
+        Some(true) => Verification::Verified(format!(
+            "substituting every value into {} gives equal sides",
+            f.equation
+        )),
+        Some(false) => Verification::Failed("the two sides of the original equation differ".into()),
+        None => match (si(&a), si(&b)) {
+            (Some(x), Some(y)) if close(x, y) => Verification::ApproximatelyChecked(format!(
+                "both sides of {} agree numerically",
+                f.equation
+            )),
+            (Some(x), Some(y)) => Verification::Failed(format!("the two sides differ: {x} vs {y}")),
+            _ => Verification::Unverified("the sides could not be compared".into()),
+        },
+    }
+}
+
+/// `formula(name)`: describes a formula.
+pub fn describe(f: &'static Formula) -> Solution {
+    let mut lines = vec![format!(
+        "{}   ({})",
+        f.equation.replace('*', " * "),
+        f.title
+    )];
+    for v in f.vars {
+        let can = if f.solution_for(v.symbol).is_some() {
+            "can be found"
+        } else {
+            "given only"
+        };
+        let unit = if v.unit.is_empty() {
+            "plain number".to_string()
+        } else {
+            v.unit.to_string()
+        };
+        let default = v
+            .default
+            .map(|d| format!(", default {d}"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{:<3} {:<30} {unit} ({can}{default})",
+            v.symbol, v.name
+        ));
+    }
+    let example = f
+        .sample
+        .iter()
+        .skip(1)
+        .map(|(s, x)| format!("{s} = {x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Solution {
+        layout: crate::solution::Layout::Steps,
+        title: Some(format!("Formula: {}", f.id)),
+        input: Item::Text(f.title.to_string()),
+        fractions: true,
+        steps: vec![Step::section("Variables", Item::Text(lines.join("\n")))],
+        answer: Answer::Items(vec![Item::Text(format!(
+            "Use it as {}(<values>); for example {}({example})",
+            f.id, f.id
+        ))]),
+        verification: Verification::Unverified("this is a description, not a calculation".into()),
+        notices: Vec::new(),
+    }
+}
+
+/// `dim(expr)`: dimensional analysis of a quantity expression.
+pub fn dimension_command(arg: &Expr, fractions: bool, angle: Angle) -> Result<Solution, EvalError> {
+    let env = Env { angle, auto: false };
+    let reduced = reduce_arithmetic(arg, &env)?;
+    let mut steps: Vec<Step> = reduced.steps.clone();
+    let value = match &reduced.answer {
+        Answer::Value(v) => v.clone(),
+        _ => {
+            return Err(EvalError::Invalid(
+                "dim expects an expression with units, such as dim(5 km / 2 h)".into(),
+            ));
+        }
+    };
+    let unit = value.unit.clone().ok_or_else(|| {
+        EvalError::Invalid("the expression has no units, so it is dimensionless".into())
+    })?;
+    let mut rows = Vec::new();
+    for (def, exp) in unit.terms() {
+        rows.push(format!(
+            "{} (exponent {exp}) is a unit of {}",
+            def.symbol(),
+            dim_name(&def.dim)
+        ));
+    }
+    steps.push(Step::note(
+        Item::Text(rows.join("\n")),
+        "Identify the dimension of each unit in the result",
+    ));
+    let dim: Dim = unit.dim();
+    let base = Unit::si_base(&dim);
+    steps.push(Step::note(
+        Item::Text(format!("dimension = {}\nin SI base units: {}", dim_name(&dim), base.display(false))),
+        "Combine the exponents of the base dimensions (L length, M mass, T time, I current, Θ temperature, N amount)",
+    ));
+    let verification = if base.dim() == dim {
+        Verification::Verified(
+            "the SI base units rebuilt from the exponents have the same dimension".into(),
+        )
+    } else {
+        Verification::Failed("SI base units do not reproduce the dimension".into())
+    };
+    let mut items = vec![Item::Text(format!(
+        "{} ({})",
+        dim_name(&dim),
+        base.display(false)
+    ))];
+    if let Some(named) = Unit::named_coherent(&dim) {
+        items.push(Item::Text(format!(
+            "the coherent SI unit is the {}",
+            named.display(false)
+        )));
+    }
+    Ok(steps_solution(
+        "Dimensional analysis",
+        Item::Expr(arg.clone()),
+        steps,
+        Answer::Items(items),
+        verification,
+        fractions,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval(text: &str, values: &BTreeMap<&str, f64>) -> f64 {
+        let e = parse_text(text);
+        let vars: BTreeMap<String, f64> =
+            values.iter().map(|(k, v)| ((*k).to_string(), *v)).collect();
+        crate::verify::float_eval(
+            &e,
+            &vars,
+            &Env {
+                angle: Angle::Radians,
+                auto: false,
+            },
+        )
+        .expect("evaluates")
+    }
+
+    #[test]
+    fn every_rearrangement_reproduces_the_sample_values() {
+        for f in all() {
+            let sample: BTreeMap<&str, f64> = f.sample.iter().copied().collect();
+            // The equation itself holds for the sample.
+            let (l, r) = f.equation.split_once('=').expect("equation");
+            let (lv, rv) = (eval(l, &sample), eval(r, &sample));
+            assert!(
+                close(lv, rv),
+                "{}: sample violates the equation ({lv} vs {rv})",
+                f.id
+            );
+            for (symbol, expr) in f.solutions {
+                let mut others = sample.clone();
+                let expected = others.remove(symbol).expect("sample has the variable");
+                let got = eval(expr, &others);
+                assert!(
+                    close(got, expected),
+                    "{}: solving for {symbol} gave {got}, expected {expected}",
+                    f.id
+                );
+            }
+            for v in f.vars {
+                assert!(
+                    sample.contains_key(v.symbol),
+                    "{}: sample lacks {}",
+                    f.id,
+                    v.symbol
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn units_in_the_table_parse_and_ids_are_unique() {
+        let mut ids = std::collections::BTreeSet::new();
+        for f in all() {
+            assert!(ids.insert(f.id), "duplicate formula id {}", f.id);
+            for v in f.vars {
+                expected_unit(v);
+                if let Some(d) = v.default {
+                    parse(
+                        d,
+                        ParseOptions {
+                            shorthand: false,
+                            units: true,
+                        },
+                    )
+                    .expect("default parses");
+                }
+            }
+            for (_, e) in f.solutions {
+                parse_text(e);
+            }
+        }
+        assert!(find("newton2").is_some() && find("nope").is_none());
+    }
+
+    fn run(text: &str) -> Result<Solution, EvalError> {
+        let e = parse(
+            text,
+            ParseOptions {
+                shorthand: true,
+                units: true,
+            },
+        )
+        .unwrap();
+        let Expr::Call { name, args } = e else {
+            panic!()
+        };
+        formula_command(find(&name).unwrap(), &args, true, Angle::Degrees)
+    }
+
+    fn answer_line(s: &Solution) -> String {
+        let Answer::Items(items) = &s.answer else {
+            panic!()
+        };
+        match &items[0] {
+            Item::Equation(l, r) => format!("{} = {}", expr_text(l, true), expr_text(r, true)),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn newton_second_law_in_every_direction() {
+        let s = run("newton2(m = 5 kg, a = 2 m/s^2)").unwrap();
+        assert_eq!(answer_line(&s), "F = 10 N");
+        assert!(
+            matches!(s.verification, Verification::Verified(_)),
+            "{:?}",
+            s.verification
+        );
+        let s = run("newton2(F = 10 N, m = 5 kg)").unwrap();
+        assert_eq!(answer_line(&s), "a = 2 m/s^2");
+        let s = run("newton2(F = 10 N, a = 2 m/s^2)").unwrap();
+        assert_eq!(answer_line(&s), "m = 5 kg");
+    }
+
+    #[test]
+    fn working_shows_formula_givens_substitution_and_units() {
+        let s = run("newton2(F = 10 N, m = 5 kg)").unwrap();
+        let titles: Vec<String> = s
+            .steps
+            .iter()
+            .filter_map(|st| match &st.op {
+                Op::Section(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles, ["Formula", "Givens", "Find"]);
+        let notes: Vec<String> = s
+            .steps
+            .iter()
+            .filter_map(|st| match &st.op {
+                Op::Note(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(notes[0].contains("Rearrange"));
+        assert!(notes[1].contains("Substitute"));
+        let equations: Vec<String> = s
+            .steps
+            .iter()
+            .filter_map(|st| match &st.item {
+                Item::Equation(l, r) => {
+                    Some(format!("{} = {}", expr_text(l, true), expr_text(r, true)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            equations.contains(&"a = (10 N) / (5 kg)".to_string()),
+            "{equations:?}"
+        );
+    }
+
+    #[test]
+    fn unit_conversion_happens_inside_the_calculation() {
+        let s = run("speed(d = 90 km, t = 1.5 h)").unwrap();
+        assert_eq!(answer_line(&s), "v = 50/3 m/s");
+        let s = run("kinetic_energy(m = 2 kg, v = 36 km/h)").unwrap();
+        assert!(answer_line(&s).contains("100 J"), "{}", answer_line(&s));
+        let s = run("work(F = 2 kN, d = 3 m)").unwrap();
+        assert!(answer_line(&s).contains('J'), "{}", answer_line(&s));
+    }
+
+    #[test]
+    fn defaults_and_assumed_units_are_stated() {
+        let s = run("weight(m = 10 kg)").unwrap();
+        assert!(s.steps.iter().any(|st| matches!(&st.item, Item::Text(t) if t.contains("default gravitational acceleration"))));
+        let s = run("newton2(m = 5, a = 2)").unwrap();
+        assert_eq!(answer_line(&s), "F = 10 N");
+        assert!(
+            s.steps
+                .iter()
+                .any(|st| matches!(&st.item, Item::Text(t) if t.contains("assumed kg")))
+        );
+    }
+
+    #[test]
+    fn dimension_mismatches_are_rejected_with_an_explanation() {
+        let err = run("newton2(m = 5 m, a = 2 m/s^2)").unwrap_err();
+        assert!(err.to_string().contains("mass"), "{err}");
+        assert!(run("newton2(m = 5 kg)").is_err());
+        assert!(run("newton2(m = 5 kg, a = 2 m/s^2, F = 3 N)").is_err());
+        assert!(run("newton2(q = 5)").is_err());
+        assert!(run("displacement(s = 10 m, u = 1 m/s, a = 2 m/s^2, t)").is_err());
+    }
+
+    #[test]
+    fn geometry_with_pi_is_exact_then_approximate() {
+        let s = run("circle_area(r = 3 m)").unwrap();
+        let Answer::Items(items) = &s.answer else {
+            panic!()
+        };
+        assert_eq!(items.len(), 2);
+        assert!(
+            matches!(&items[1], Item::Approx { value, unit: Some(_), .. } if (value - 28.274333882308138).abs() < 1e-9)
+        );
+        assert!(
+            matches!(s.verification, Verification::ApproximatelyChecked(_)),
+            "{:?}",
+            s.verification
+        );
+        let s = run("circle_area(r = 3)").unwrap();
+        assert!(s.notices.iter().any(|n| n.contains("plain number")));
+        let s = run("rectangle_area(l = 6 m, w = 4 m)").unwrap();
+        assert_eq!(answer_line(&s), "A = 24 m^2");
+        let s = run("pythagoras(a = 3, b = 4)").unwrap();
+        assert_eq!(answer_line(&s), "c = 5");
+        let s = run("heron(a = 3, b = 4, c = 5)").unwrap();
+        assert_eq!(answer_line(&s), "A = 6");
+        assert!(run("rectangle_area(l = 6 m, w = 4)").is_err());
+    }
+
+    #[test]
+    fn electricity() {
+        let s = run("ohm(V = 12 V, R = 4 ohm)").unwrap();
+        assert_eq!(answer_line(&s), "I = 3 A");
+        let s = run("electric_power(V = 230 V, I = 2 A)").unwrap();
+        assert_eq!(answer_line(&s), "P = 460 W");
+        let s = run("resistors_parallel(R1 = 4 ohm, R2 = 6 ohm)").unwrap();
+        assert_eq!(answer_line(&s), "R = 12/5 ohm");
+    }
+
+    #[test]
+    fn dimensional_analysis_command() {
+        let e = parse(
+            "dim(5 km / 2 h)",
+            ParseOptions {
+                shorthand: true,
+                units: true,
+            },
+        )
+        .unwrap();
+        let Expr::Call { args, .. } = e else { panic!() };
+        let s = dimension_command(&args[0], true, Angle::Degrees).unwrap();
+        let Answer::Items(items) = &s.answer else {
+            panic!()
+        };
+        assert!(matches!(&items[0], Item::Text(t) if t.starts_with("velocity")));
+        assert!(matches!(s.verification, Verification::Verified(_)));
+        let e = parse("dim(3)", ParseOptions::default()).unwrap();
+        let Expr::Call { args, .. } = e else { panic!() };
+        assert!(dimension_command(&args[0], true, Angle::Degrees).is_err());
+    }
 }

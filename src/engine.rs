@@ -5,9 +5,18 @@
 //! * Solver engines work on the same expression tree and record their own
 //!   steps; see the individual modules.
 
+pub mod algebra;
 pub mod arithmetic;
+pub mod calculus;
+pub mod commands;
+pub mod equation;
 pub mod formulas;
 pub mod functions;
+pub mod matrix;
+pub mod numeric;
+pub mod poly;
+pub mod rewrite;
+pub mod stats;
 
 use std::collections::BTreeMap;
 
@@ -82,14 +91,103 @@ fn parse_input(input: &str, ctx: &Context<'_>) -> Result<Expr, CalcError> {
     }
 }
 
+/// The result of evaluating a line, plus any value it stores.
+pub struct Outcome {
+    pub solution: Solution,
+    /// `A = [[1, 2], [3, 4]]` stores a vector or matrix under a name.
+    pub assignment: Option<(String, Expr)>,
+}
+
 pub fn solve(input: &str, ctx: Context<'_>) -> Result<Solution, CalcError> {
+    solve_full(input, ctx).map(|o| o.solution)
+}
+
+fn is_proportion(l: &Expr, r: &Expr) -> bool {
+    let divides = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Binary {
+                op: crate::expr::BinOp::Div,
+                ..
+            }
+        ) || matches!(e, Expr::Group(g) if matches!(&**g, Expr::Binary { op: crate::expr::BinOp::Div, .. }))
+    };
+    matches!(l, Expr::Ratio(..)) || matches!(r, Expr::Ratio(..)) || (divides(l) && divides(r))
+}
+
+fn uses_stored_values(expr: &Expr, ctx: &Context<'_>) -> bool {
+    expr.any(|e| {
+        matches!(e, Expr::Matrix(_) | Expr::Vector(_))
+            || matches!(e, Expr::Ident(n) if ctx.vars.contains_key(n))
+    })
+}
+
+pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
     let expr = parse_input(input, &ctx)?;
+    let fractions = prefers_fractions(input, &expr);
+    let plain = |solution| {
+        Ok(Outcome {
+            solution,
+            assignment: None,
+        })
+    };
+
+    // Assignment and equations.
+    if let Expr::Eq(l, r) = &expr {
+        if let Expr::Ident(name) = &**l
+            && matches!(&**r, Expr::Matrix(_) | Expr::Vector(_))
+        {
+            if ctx.mode < Mode::Solver {
+                return Err(restricted("vectors and matrices", Mode::Solver, ctx.mode));
+            }
+            let (solution, stored) = matrix::assignment(name, r, ctx.vars, fractions)?;
+            return Ok(Outcome {
+                solution,
+                assignment: Some((name.clone(), stored)),
+            });
+        }
+        if ctx.mode < Mode::Solver && !is_proportion(l, r) {
+            return Err(restricted("equations", Mode::Solver, ctx.mode));
+        }
+        let settings = equation::Settings {
+            fractions,
+            angle: ctx.angle,
+        };
+        return plain(equation::solve_equation(l, r, None, &settings)?);
+    }
     check_mode(&expr, &ctx)?;
+
+    // Named Solver commands.
+    if let Expr::Call { name, args } = &expr
+        && (SOLVER_COMMANDS.contains(&name.as_str()) || formulas::find(name).is_some())
+    {
+        return plain(commands::run(name, args, &expr, &ctx, fractions)?);
+    }
+
+    // Vectors and matrices.
+    if uses_stored_values(&expr, &ctx) {
+        return plain(matrix::evaluate(&expr, ctx.vars, fractions, ctx.angle)?);
+    }
+
+    // Expressions with unknowns: simplify (an Auto convenience).
+    let has_unknowns = expr.variables().iter().any(|v| !ctx.vars.contains_key(v));
+    if has_unknowns {
+        if !ctx.auto {
+            let name = expr.variables().remove(0);
+            return Err(EvalError::Invalid(format!(
+                "`{name}` is an unknown; use simplify(...), expand(...) or solve(...) (Auto is off)"
+            ))
+            .into());
+        }
+        let mut solution = algebra::simplify_command(&expr, false, fractions, ctx.angle)?;
+        solution.notices.push("Auto: treated the expression as simplify(...). Use expand(...) to multiply out parentheses.".into());
+        return plain(solution);
+    }
+
     let env = arithmetic::Env {
         angle: ctx.angle,
         auto: ctx.auto,
     };
-    let fractions = prefers_fractions(input, &expr);
     let work = if fractions {
         arithmetic::fold_fractions(&expr)
     } else {
@@ -97,7 +195,7 @@ pub fn solve(input: &str, ctx: Context<'_>) -> Result<Solution, CalcError> {
     };
     let simplified = arithmetic::simplify(&work, &env)?;
     let verification = verify(&expr, &simplified.steps, &simplified.answer, &env);
-    Ok(Solution {
+    plain(Solution {
         layout: Layout::Compact,
         title: None,
         input: Item::Expr(expr),
@@ -145,15 +243,16 @@ fn check_mode(expr: &Expr, ctx: &Context<'_>) -> Result<(), CalcError> {
                 if call || ctx.vars.contains_key(name) {
                     return Err(EvalError::UnknownName(name.to_string()).into());
                 }
-                return Err(restricted(
-                    &format!("variables (`{name}`)"),
-                    Mode::Solver,
-                    ctx.mode,
-                ));
+                if ctx.mode < Mode::Solver {
+                    return Err(restricted(
+                        &format!("variables (`{name}`)"),
+                        Mode::Solver,
+                        ctx.mode,
+                    ));
+                }
             }
         }
     }
-    let _ = SOLVER_COMMANDS;
     Ok(())
 }
 

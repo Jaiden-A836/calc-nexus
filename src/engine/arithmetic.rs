@@ -496,7 +496,7 @@ fn reduce_binary(op: BinOp, lhs: &Expr, rhs: &Expr, env: &Env) -> Result<Reduce,
         Reduce::Value => {}
     }
     if stuck {
-        return Ok(Reduce::Stuck);
+        return Ok(stuck_identity(op, lhs, rhs).unwrap_or(Reduce::Stuck));
     }
 
     let not_number = || EvalError::Invalid("a ratio cannot be used in arithmetic".into());
@@ -537,6 +537,36 @@ fn reduce_binary(op: BinOp, lhs: &Expr, rhs: &Expr, env: &Env) -> Result<Reduce,
             result,
         },
     ))
+}
+
+/// Identities that hold even when one operand is an irrational atom: `e^0 = 1`, `1 * pi = pi`.
+fn stuck_identity(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Reduce> {
+    let is =
+        |e: &Expr, n: i64| matches!(e, Expr::Num(x) if *x == BigRational::from_integer(n.into()));
+    let note = |text: &str| Op::Note(text.to_string());
+    match op {
+        BinOp::Pow if is(rhs, 0) => Some(done(
+            Expr::int(1),
+            note("Any non-zero value to the power 0 is 1"),
+        )),
+        BinOp::Pow if is(rhs, 1) => Some(done(lhs.clone(), note("A power of 1 changes nothing"))),
+        BinOp::Mul if is(lhs, 0) || is(rhs, 0) => {
+            Some(done(Expr::int(0), note("Anything times 0 is 0")))
+        }
+        BinOp::Mul if is(lhs, 1) => {
+            Some(done(rhs.clone(), note("Multiplying by 1 changes nothing")))
+        }
+        BinOp::Mul if is(rhs, 1) => {
+            Some(done(lhs.clone(), note("Multiplying by 1 changes nothing")))
+        }
+        BinOp::Div if is(rhs, 1) => Some(done(lhs.clone(), note("Dividing by 1 changes nothing"))),
+        BinOp::Add if is(lhs, 0) => Some(done(rhs.clone(), note("Adding 0 changes nothing"))),
+        BinOp::Add | BinOp::Sub if is(rhs, 0) => Some(done(
+            lhs.clone(),
+            note("Adding or subtracting 0 changes nothing"),
+        )),
+        _ => None,
+    }
 }
 
 /// Replaces the leftmost remaining irrational atom with its floating-point value.

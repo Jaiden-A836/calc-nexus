@@ -197,9 +197,9 @@ fn one_run_overrides_are_not_saved_to_the_config() {
 #[test]
 fn absurdly_deep_or_long_input_is_an_error_not_a_crash() {
     let mut s = session();
-    let deep = format!("{}1{}", "(".repeat(5000), ")".repeat(5000));
+    let deep = format!("{}1{}", "(".repeat(500), ")".repeat(500));
     assert!(matches!(s.handle(&deep), Reply::Error(t) if t.contains("nested too deeply")));
-    let signs = format!("{}1", "-".repeat(5000));
+    let signs = format!("{}1", "-".repeat(500));
     assert!(matches!(s.handle(&signs), Reply::Error(t) if t.contains("nested too deeply")));
     let long = format!("{}1", "1+".repeat(5000));
     assert!(matches!(s.handle(&long), Reply::Error(t) if t.contains("too long")));

@@ -41,6 +41,8 @@ pub enum Expr {
     Ratio(Box<Expr>, Box<Expr>),
     /// `a = b`
     Eq(Box<Expr>, Box<Expr>),
+    /// `a < b`, `a <= b`, `a > b`, `a >= b`
+    Ineq(Box<Expr>, Rel, Box<Expr>),
     /// `expr to unit`
     Convert(Box<Expr>, Unit),
     Vector(Vec<Expr>),
@@ -49,6 +51,50 @@ pub enum Expr {
     Deriv(Box<Expr>, String),
     /// An antiderivative still to be worked out.
     Integral(Box<Expr>, String),
+}
+
+/// The relation of an inequality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rel {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl Rel {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Rel::Lt => "<",
+            Rel::Le => "<=",
+            Rel::Gt => ">",
+            Rel::Ge => ">=",
+        }
+    }
+
+    /// The relation after both sides are swapped or multiplied by a negative number.
+    pub fn flipped(self) -> Rel {
+        match self {
+            Rel::Lt => Rel::Gt,
+            Rel::Le => Rel::Ge,
+            Rel::Gt => Rel::Lt,
+            Rel::Ge => Rel::Le,
+        }
+    }
+
+    pub fn is_strict(self) -> bool {
+        matches!(self, Rel::Lt | Rel::Gt)
+    }
+
+    /// Whether `a rel b` holds.
+    pub fn holds(self, a: f64, b: f64) -> bool {
+        match self {
+            Rel::Lt => a < b,
+            Rel::Le => a <= b,
+            Rel::Gt => a > b,
+            Rel::Ge => a >= b,
+        }
+    }
 }
 
 impl Expr {
@@ -187,7 +233,10 @@ impl Expr {
             | Expr::Convert(e, _)
             | Expr::Deriv(e, _)
             | Expr::Integral(e, _) => e.walk(f),
-            Expr::Binary { lhs, rhs, .. } | Expr::Ratio(lhs, rhs) | Expr::Eq(lhs, rhs) => {
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::Ratio(lhs, rhs)
+            | Expr::Eq(lhs, rhs)
+            | Expr::Ineq(lhs, _, rhs) => {
                 lhs.walk(f);
                 rhs.walk(f);
             }
@@ -233,6 +282,7 @@ impl Expr {
             },
             Expr::Ratio(a, b) => Expr::Ratio(s(a), s(b)),
             Expr::Eq(a, b) => Expr::Eq(s(a), s(b)),
+            Expr::Ineq(a, rel, b) => Expr::Ineq(s(a), *rel, s(b)),
         }
     }
 

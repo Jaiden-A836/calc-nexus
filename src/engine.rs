@@ -12,6 +12,7 @@ pub mod commands;
 pub mod equation;
 pub mod formulas;
 pub mod functions;
+pub mod inequality;
 pub mod matrix;
 pub mod numeric;
 pub mod poly;
@@ -67,7 +68,7 @@ const SYMBOLIC_COMMANDS: &[&str] = &[
 
 fn wants_symbols(expr: &Expr) -> bool {
     match expr {
-        Expr::Eq(..) => true,
+        Expr::Eq(..) | Expr::Ineq(..) => true,
         Expr::Call { name, .. } => SYMBOLIC_COMMANDS.contains(&name.as_str()),
         _ => false,
     }
@@ -131,6 +132,18 @@ pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
             assignment: None,
         })
     };
+
+    // Inequalities.
+    if let Expr::Ineq(l, rel, r) = &expr {
+        if ctx.mode < Mode::Solver {
+            return Err(restricted("inequalities", Mode::Solver, ctx.mode));
+        }
+        let settings = equation::Settings {
+            fractions,
+            angle: ctx.angle,
+        };
+        return plain(inequality::solve_inequality(l, *rel, r, None, &settings)?);
+    }
 
     // Assignment and equations.
     if let Expr::Eq(l, r) = &expr {

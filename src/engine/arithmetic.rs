@@ -302,6 +302,11 @@ fn reduce(expr: &Expr, env: &Env) -> Result<Reduce, EvalError> {
                 "an equation cannot be evaluated as a number; use solve".into(),
             ));
         }
+        Expr::Ineq(..) => {
+            return Err(EvalError::Unsupported(
+                "an inequality cannot be evaluated as a number; write it with an unknown to solve it".into(),
+            ));
+        }
         Expr::Vector(_) | Expr::Matrix(_) => {
             return Err(EvalError::Unsupported(
                 "vectors and matrices are handled by the matrix engine".into(),

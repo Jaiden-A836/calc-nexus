@@ -196,7 +196,7 @@ fn var_expr(var: &str) -> Expr {
 }
 
 /// Finds the unknown of an equation.
-fn choose_variable(l: &Expr, r: &Expr, hint: Option<&str>) -> Result<String, EvalError> {
+pub(super) fn choose_variable(l: &Expr, r: &Expr, hint: Option<&str>) -> Result<String, EvalError> {
     let mut vars = l.variables();
     for v in r.variables() {
         if !vars.contains(&v) {
@@ -617,7 +617,7 @@ fn standard_zero_form(steps: &mut Vec<Step>, l: Expr, r: Expr, rules: Rules) -> 
     l2
 }
 
-fn solve_quadratic(
+pub(super) fn solve_quadratic(
     steps: &mut Vec<Step>,
     l: Expr,
     r: Expr,
@@ -942,7 +942,7 @@ fn poly_linear_expr(a: &BigRational, b: &BigRational, var: &str) -> Expr {
     Poly::from_coefficients(var, &[b.clone(), a.clone()]).to_expr(Some(var))
 }
 
-fn solve_polynomial(
+pub(super) fn solve_polynomial(
     steps: &mut Vec<Step>,
     l: Expr,
     r: Expr,

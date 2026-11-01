@@ -19,6 +19,10 @@ pub enum Token {
     Bang,
     Colon,
     Eq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
     Semi,
     LParen,
     RParen,
@@ -41,6 +45,10 @@ impl Token {
             Token::Bang => "`!`".into(),
             Token::Colon => "`:`".into(),
             Token::Eq => "`=`".into(),
+            Token::Lt => "`<`".into(),
+            Token::Le => "`<=`".into(),
+            Token::Gt => "`>`".into(),
+            Token::Ge => "`>=`".into(),
             Token::Semi => "`;`".into(),
             Token::LParen => "`(`".into(),
             Token::RParen => "`)`".into(),
@@ -151,6 +159,20 @@ pub fn lex(input: &str) -> Result<Vec<Spanned>, ParseError> {
             '!' => Token::Bang,
             ':' => Token::Colon,
             '=' => Token::Eq,
+            '<' | '>' => {
+                let or_equal = matches!(chars.peek(), Some(&(_, '=')));
+                if or_equal {
+                    chars.next();
+                }
+                match (c, or_equal) {
+                    ('<', false) => Token::Lt,
+                    ('<', true) => Token::Le,
+                    (_, false) => Token::Gt,
+                    (_, true) => Token::Ge,
+                }
+            }
+            '≤' => Token::Le,
+            '≥' => Token::Ge,
             ';' => Token::Semi,
             '(' => Token::LParen,
             ')' => Token::RParen,

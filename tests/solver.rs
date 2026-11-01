@@ -425,3 +425,77 @@ fn roots_of_derived_units_use_si_base_units() {
     assert!(ans(&text).contains("6376421.09"), "{}", ans(&text));
     assert!(ans(&text).contains(" m"));
 }
+
+#[test]
+fn inequalities_give_intervals() {
+    let mut s = solver();
+    for (input, inequality, interval) in [
+        ("2x + 3 < 7", "x < 2", "(-inf, 2)"),
+        ("-5x + 3 >= 18", "x <= -3", "(-inf, -3]"),
+        ("x^2 - 5x + 6 > 0", "x < 2 or x > 3", "(-inf, 2) U (3, inf)"),
+        ("x^2 - 5x + 6 <= 0", "2 <= x <= 3", "[2, 3]"),
+        (
+            "x^3 - 6x^2 + 11x - 6 >= 0",
+            "1 <= x <= 2 or x >= 3",
+            "[1, 2] U [3, inf)",
+        ),
+        ("(x - 1)^2 > 0", "x < 1 or x > 1", "(-inf, 1) U (1, inf)"),
+        ("x^2 <= 0", "x = 0", "{0}"),
+        ("x <= x^2", "x <= 0 or x >= 1", "(-inf, 0] U [1, inf)"),
+        ("x^2 + 1 > 0", "x can be any real number", "(-inf, inf)"),
+        ("x^2 + 1 < 0", "No real value", "(no real solutions)"),
+        ("3x + 1 > 3x + 5", "No real value", "(no real solutions)"),
+        ("3x + 1 < 3x + 5", "x can be any real number", "(-inf, inf)"),
+    ] {
+        let text = out(&mut s, input);
+        let answer = ans(&text);
+        assert!(answer.starts_with(inequality), "{input}: {answer}");
+        assert!(answer.contains(interval), "{input}: {answer}");
+        assert!(text.contains("Verification"), "{input}");
+    }
+}
+
+#[test]
+fn dividing_by_a_negative_number_flips_the_sign_in_the_working() {
+    let mut s = solver();
+    let text = out(&mut s, "-5x + 3 >= 18");
+    assert!(text.contains("It is negative, so the inequality sign flips"));
+    let positive = out(&mut s, "5x + 3 >= 18");
+    assert!(!positive.contains("flips"));
+    assert!(ans(&positive).starts_with("x >= 3"));
+}
+
+#[test]
+fn irrational_boundaries_stay_exact() {
+    let mut s = solver();
+    let answer = ans(&out(&mut s, "x^2 - 2 > 0"));
+    assert!(answer.contains("sqrt(2)"), "{answer}");
+}
+
+#[test]
+fn non_polynomial_inequalities_are_numerical_and_labelled() {
+    let mut s = solver();
+    let text = out(&mut s, "1/x > 2");
+    assert!(ans(&text).starts_with("0 < x < 0.5"), "{}", ans(&text));
+    assert!(text.contains("Numerical solution"));
+    assert!(text.contains("approximately checked"));
+    // A poles-and-range case says where the search stopped.
+    let both = out(&mut s, "1/x < 2");
+    assert!(ans(&both).contains("-50*"));
+    assert!(both.contains("trailing asterisk"));
+}
+
+#[test]
+fn inequality_errors_are_clear() {
+    let mut s = solver();
+    assert!(err(&mut s, "x < y").contains("several unknowns"));
+    assert!(err(&mut s, "1 < x < 5").contains("two inequalities"));
+    assert!(err(&mut s, "2 < 3").contains("no unknown"));
+    let mut sci = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    sci.handle("/mode scientific");
+    assert!(err(&mut sci, "x < 2").contains("Solver mode"));
+    assert_eq!(
+        ans(&out(&mut s, "solve(x^2 < 4)")).lines().next(),
+        Some("-2 < x < 2")
+    );
+}

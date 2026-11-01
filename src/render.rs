@@ -6,7 +6,7 @@ use num_traits::{One, Signed};
 
 use crate::config::{Notation, Settings};
 use crate::error::CalcError;
-use crate::expr::{BinOp, Expr};
+use crate::expr::{BinOp, Expr, Rel};
 use crate::mode::Mode;
 use crate::number::{is_terminating, to_decimal, to_display};
 use crate::solution::{Answer, Item, Layout, Op, Solution, Step, Verification};
@@ -354,6 +354,10 @@ impl Renderer {
                 row(
                     "x + y = 3; x - y = 1",
                     "linear system; separate equations with ;",
+                ),
+                row(
+                    "x^2 - 5x + 6 > 0",
+                    "inequality: answer as x < 2 or x > 3 and as intervals",
                 ),
                 row("expand((x+1)^3)  simplify  factor", "algebra"),
                 row(
@@ -972,7 +976,15 @@ impl Renderer {
     /// Converts the ASCII operators used in engine-written text to the theme's symbols.
     fn fancy(&self, text: &str) -> String {
         if !self.caps.unicode {
-            return text.replace("+/-", "+-").replace('∫', "int ");
+            return text
+                .replace("+/-", "+-")
+                .replace('∫', "int ")
+                .replace('≤', "<=")
+                .replace('≥', ">=")
+                .replace('∞', "inf")
+                .replace('∪', "U")
+                .replace('∅', "empty set")
+                .replace('−', "-");
         }
         let text = text
             .replace(" * ", " × ")
@@ -1281,6 +1293,16 @@ impl Renderer {
             Expr::Factorial(inner) => format!("{}!", self.fmt(inner, TIGHT)),
             Expr::Ratio(a, b) => format!("{} : {}", self.fmt(a, PLAIN), self.fmt(b, PLAIN)),
             Expr::Eq(a, b) => format!("{} = {}", self.fmt(a, PLAIN), self.fmt(b, PLAIN)),
+            Expr::Ineq(a, rel, b) => format!(
+                "{} {} {}",
+                self.fmt(a, PLAIN),
+                match (rel, self.caps.unicode) {
+                    (Rel::Le, true) => "≤",
+                    (Rel::Ge, true) => "≥",
+                    (rel, _) => rel.symbol(),
+                },
+                self.fmt(b, PLAIN)
+            ),
             Expr::Convert(inner, unit) => {
                 format!(
                     "{} to {}",

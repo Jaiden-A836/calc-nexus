@@ -17,7 +17,7 @@
 use num_traits::Zero;
 
 use crate::error::ParseError;
-use crate::expr::{BinOp, Expr};
+use crate::expr::{BinOp, Expr, Rel};
 use crate::lexer::{Spanned, Token, lex};
 use crate::mode::is_function_name;
 use crate::units::{self, Unit};
@@ -164,6 +164,27 @@ impl Parser {
             self.bump();
             let rhs = self.convert()?;
             return Ok(Expr::Eq(Box::new(lhs), Box::new(rhs)));
+        }
+        let rel = match self.peek_token() {
+            Some(Token::Lt) => Some(Rel::Lt),
+            Some(Token::Le) => Some(Rel::Le),
+            Some(Token::Gt) => Some(Rel::Gt),
+            Some(Token::Ge) => Some(Rel::Ge),
+            _ => None,
+        };
+        if let Some(rel) = rel {
+            self.bump();
+            let rhs = self.convert()?;
+            if matches!(
+                self.peek_token(),
+                Some(Token::Lt | Token::Le | Token::Gt | Token::Ge | Token::Eq)
+            ) {
+                return Err(ParseError::new(
+                    "an inequality compares two sides; write a chain such as 1 < x < 5 as two inequalities",
+                    self.offset(),
+                ));
+            }
+            return Ok(Expr::Ineq(Box::new(lhs), rel, Box::new(rhs)));
         }
         Ok(lhs)
     }

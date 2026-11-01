@@ -85,6 +85,9 @@ pub fn run(
                     "solve(equation, x) takes an equation and optionally the unknown".into(),
                 ));
             }
+            if let Expr::Ineq(l, rel, r) = &args[0] {
+                return super::inequality::solve_inequality(l, *rel, r, var.as_deref(), &settings);
+            }
             let (l, r) = sides(&args[0]);
             solve_equation(&l, &r, var.as_deref(), &settings)
         }

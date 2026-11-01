@@ -126,8 +126,10 @@ Calc-Nexus covers a defined subset of each area and says so when input is outsid
 - Approximate values use 64-bit floating point (about 15 significant digits), whatever the precision setting. Complex numbers are not supported; equations with no real solution report that and give the complex form as text.
 - Algebra works with rational coefficients. Equations have one unknown (several equations are solved as a linear system). Factoring finds common factors and rational roots, so a quartic such as `x^4 + 4` is reported as not fully factored. No inequalities.
 - Matrices have exact rational entries (no symbolic entries); no eigenvalues or decompositions.
-- Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals are not supported. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).
+- Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals (a singularity inside the interval) are detected and reported as an error rather than evaluated. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).
+- Square roots of non-perfect squares stay as `√8` and are not rewritten as `2√2`, and `(√2)^2` is approximated rather than simplified to 2. Rational expressions such as `(x^2 - 1)/(x - 1)` are not cancelled.
 - Very wide matrices and long expressions are not wrapped, so they can scroll horizontally on a narrow terminal.
+- Input is limited to 4000 symbols and 100 levels of nesting; exact powers and factorials above a fixed bound are refused rather than computed.
 - Units come from a fixed table. `degC`/`degF` support direct conversion only.
 - Physics and geometry use a fixed formula table; statistics are descriptive only.
 

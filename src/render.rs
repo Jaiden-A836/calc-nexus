@@ -361,7 +361,7 @@ impl Renderer {
                 ),
                 row("expand((x+1)^3)  simplify  factor", "algebra"),
                 row(
-                    "det  inv  transpose  rref  rank",
+                    "det  inv  transpose  rref  rank  eigenvalues",
                     "matrices such as [[1,2],[3,4]]; store with A = [[...]]",
                 ),
                 row(

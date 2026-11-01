@@ -499,3 +499,42 @@ fn inequality_errors_are_clear() {
         Some("-2 < x < 2")
     );
 }
+
+#[test]
+fn eigenvalues_and_eigenvectors() {
+    let mut s = solver();
+    let text = out(&mut s, "eigenvectors([[2,1],[1,2]])");
+    let answer = ans(&text);
+    assert!(
+        answer.contains("lambda = 1") || answer.contains("λ = 1"),
+        "{answer}"
+    );
+    assert!(answer.contains("[-1, 1]"), "{answer}");
+    assert!(answer.contains("[1, 1]"), "{answer}");
+    assert!(text.contains("A v ="));
+    // Repeated eigenvalue with a full set of eigenvectors, and a defective one.
+    let diag = ans(&out(&mut s, "eigenvectors([[2,0],[0,2]])"));
+    assert!(
+        diag.contains("multiplicity 2") && diag.contains("v2"),
+        "{diag}"
+    );
+    let defective = out(&mut s, "eigenvectors([[1,1],[0,1]])");
+    assert!(
+        defective
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("not diagonalizable")
+    );
+    // Irrational and complex eigenvalues.
+    let surd = ans(&out(&mut s, "eigenvalues([[1,2],[3,4]])"));
+    assert!(surd.contains("sqrt(33)"), "{surd}");
+    let rotation = out(&mut s, "eigenvalues([[0,-1],[1,0]])");
+    assert!(ans(&rotation).contains("No real eigenvalues"));
+    assert!(rotation.contains("complex"));
+    // Numerical eigenvalues of a 3 x 3 are approximations that still add up to the trace.
+    let numeric = out(&mut s, "eigenvalues([[1,2,3],[4,5,6],[7,8,10]])");
+    assert!(numeric.contains("approximation"));
+    assert!(numeric.contains("add up to the trace"));
+    assert!(err(&mut s, "eigenvalues([[1,2,3],[4,5,6]])").contains("square"));
+}

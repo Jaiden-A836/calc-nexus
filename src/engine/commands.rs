@@ -166,9 +166,8 @@ pub fn run(
             limit_command(&args[0], var.as_deref(), point, side, fractions)
         }
         "det" | "inv" | "transpose" | "rref" | "ref" | "rank" | "trace" | "identity"
-        | "linsolve" | "dot" | "cross" | "mag" | "norm" | "angle" | "proj" | "unit" => {
-            matrix::evaluate(whole, ctx.vars, fractions, angle)
-        }
+        | "linsolve" | "eigenvalues" | "eigenvectors" | "eig" | "dot" | "cross" | "mag"
+        | "norm" | "angle" | "proj" | "unit" => matrix::evaluate(whole, ctx.vars, fractions, angle),
         "physics" => {
             arity(name, args, 1, usize::MAX)?;
             let Expr::Ident(id) = &args[0] else {

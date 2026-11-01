@@ -21,6 +21,8 @@ const MAX_DIM: usize = 12;
 /// Largest dimension for which the independent Laplace expansion is used.
 const LAPLACE_LIMIT: usize = 8;
 const MAX_POWER: i64 = 100;
+/// Eigenvalue problems above this size are refused (the characteristic polynomial grows fast).
+const MAX_EIGEN_DIM: usize = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mat {
@@ -121,6 +123,11 @@ impl Mat {
     }
 
     /// Determinant by Laplace expansion along the first row (the independent check).
+    /// The determinant by cofactor expansion, for matrices small enough to expand.
+    pub fn det_laplace_checked(&self) -> Option<BigRational> {
+        (self.rows == self.cols && self.rows <= LAPLACE_LIMIT).then(|| self.det_laplace())
+    }
+
     pub fn det_laplace(&self) -> BigRational {
         match self.rows {
             0 => q(1),
@@ -232,13 +239,13 @@ fn mat_from_expr(rows: &[Vec<Expr>]) -> Result<Mat, EvalError> {
     Ok(Mat::from_rows(data?))
 }
 
-fn vec_item(v: &[BigRational]) -> Item {
+pub(super) fn vec_item(v: &[BigRational]) -> Item {
     Item::Expr(Expr::Vector(
         v.iter().map(|x| Expr::Num(x.clone())).collect(),
     ))
 }
 
-fn mat_item(m: &Mat) -> Item {
+pub(super) fn mat_item(m: &Mat) -> Item {
     Item::Matrix(m.items(None))
 }
 
@@ -250,7 +257,7 @@ fn val_item(v: &MVal) -> Item {
     }
 }
 
-fn label(name: &str, item: Item) -> Item {
+pub(super) fn label(name: &str, item: Item) -> Item {
     Item::Labeled(format!("{name} = "), Box::new(item))
 }
 
@@ -294,6 +301,8 @@ pub struct Matrices<'a> {
     pub angle: Angle,
     /// Replaces the default answer for results that are not a plain value.
     pub answer_override: Option<Answer>,
+    /// Notices to show under the answer.
+    pub extra_notices: Vec<String>,
 }
 
 impl<'a> Matrices<'a> {
@@ -308,10 +317,11 @@ impl<'a> Matrices<'a> {
             title: None,
             angle: Angle::Degrees,
             answer_override: None,
+            extra_notices: Vec::new(),
         }
     }
 
-    fn name_for(&mut self, e: &Expr) -> String {
+    pub(super) fn name_for(&mut self, e: &Expr) -> String {
         if let Expr::Ident(n) = e {
             return n.clone();
         }
@@ -323,7 +333,7 @@ impl<'a> Matrices<'a> {
         name
     }
 
-    fn ok(&mut self, ok: bool, what: &str) {
+    pub(super) fn ok(&mut self, ok: bool, what: &str) {
         self.checks.push(if ok {
             Verification::Verified(what.to_string())
         } else {
@@ -738,6 +748,21 @@ impl<'a> Matrices<'a> {
                     "rank checked on the matrix and its transpose",
                 );
                 Ok(MVal::Scalar(q(rank as i64)))
+            }
+            "eigenvalues" | "eigenvectors" | "eig" => {
+                need(1)?;
+                let m = self.mat_of(&args[0])?;
+                if m.rows > MAX_EIGEN_DIM {
+                    return Err(EvalError::Invalid(format!(
+                        "eigenvalues are limited to matrices up to {MAX_EIGEN_DIM} x {MAX_EIGEN_DIM}"
+                    )));
+                }
+                let settings = super::equation::Settings {
+                    fractions: self.fractions,
+                    angle: self.angle,
+                };
+                super::eigen::eigen(self, &args[0], m, name != "eigenvalues", &settings)?;
+                Ok(MVal::Scalar(BigRational::zero()))
             }
             "trace" => {
                 need(1)?;
@@ -1703,7 +1728,7 @@ fn finish(mut ctx: Matrices<'_>, input: Item, result: MVal) -> Solution {
         steps: ctx.steps,
         answer,
         verification,
-        notices: Vec::new(),
+        notices: std::mem::take(&mut ctx.extra_notices),
         evidence: Vec::new(),
     }
 }

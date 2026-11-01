@@ -826,14 +826,14 @@ fn quadratic_from_zero_form(
         } else {
             let (k, m) = split_square(&d.to_integer());
             if m.is_one() {
-                for (sign, name) in [(1, "x1"), (-1, "x2")] {
+                for (sign, name) in [(1, format!("{var}1")), (-1, format!("{var}2"))] {
                     let op = if sign == 1 { BinOp::Add } else { BinOp::Sub };
                     let numerator = Expr::group(Expr::binary(
                         op,
                         Expr::Num(-br.clone()),
                         Expr::call("sqrt", vec![Expr::Num(d.clone())]),
                     ));
-                    let label = Expr::var(name);
+                    let label = Expr::var(&name);
                     let v = arithmetic_steps(
                         steps,
                         &label,

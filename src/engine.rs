@@ -9,6 +9,7 @@ pub mod algebra;
 pub mod arithmetic;
 pub mod calculus;
 pub mod commands;
+pub mod eigen;
 pub mod equation;
 pub mod formulas;
 pub mod functions;

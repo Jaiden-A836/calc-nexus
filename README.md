@@ -71,7 +71,7 @@ calc [solver, deg]> 2(x + 3) = 14
 | Area | Commands and examples |
 |---|---|
 | Algebra | `simplify(...)`, `expand((x+1)^3)`, `factor(x^2 - 9)`; linear, quadratic, higher-degree and transcendental equations: `2(x+3) = 14`, `x^2 - 5x + 6 = 0`, `solve(cos(x) = x)`; linear systems: `x + y = 3; x - y = 1`; inequalities: `2x + 3 < 7`, `x^2 - 5x + 6 > 0` (answered as `x < 2 or x > 3` and as intervals `(−∞, 2) ∪ (3, ∞)`) |
-| Matrices | `[[1,2],[3,4]] * [[5,6],[7,8]]`, `det`, `inv`, `transpose`, `rref`, `ref`, `rank`, `trace`, `identity(n)`, `linsolve(A, b)`, `M^n`; store with `A = [[1, 2], [3, 4]]` |
+| Matrices | `[[1,2],[3,4]] * [[5,6],[7,8]]`, `det`, `inv`, `transpose`, `rref`, `ref`, `rank`, `trace`, `identity(n)`, `linsolve(A, b)`, `eigenvalues(A)`, `eigenvectors(A)`, `M^n`; store with `A = [[1, 2], [3, 4]]` |
 | Vectors | `+`, `-`, scalar multiples, `dot`, `cross`, `mag`, `unit`, `angle`, `proj` |
 | Calculus | `diff(f, x)`, `diff(f, x, n)`, `integrate(f, x)`, `integrate(f, x, a, b)`, `limit(f, x, a)` (also `oo`, `left`, `right`) |
 | Physics | Formula library with givens, substitution and units: `newton2(m = 5 kg, a = 2 m/s^2)`, `kinetic_energy(...)`, `ohm(...)`; `/formulas` lists them all |
@@ -151,7 +151,7 @@ Calc-Nexus covers a defined subset of each area and says so when input is outsid
 
 - Approximate values use 64-bit floating point (about 15 significant digits), whatever the precision setting. Complex numbers are not supported; equations with no real solution report that and give the complex form as text.
 - Algebra works with rational coefficients. Equations have one unknown (several equations are solved as a linear system). Factoring finds common factors and rational roots, so a quartic such as `x^4 + 4` is reported as not fully factored. Inequalities have one unknown and a single comparison (`1 < x < 5` is written as two inequalities); polynomial ones are exact, others (`1/x > 2`, `sin(x) > 0.5`) are scanned numerically over [−50, 50] and labelled as approximations.
-- Matrices have exact rational entries (no symbolic entries); no eigenvalues or decompositions.
+- Matrices have exact rational entries (no symbolic entries) and no decompositions. Eigenvalues are limited to 8 × 8 matrices: they are exact when rational or quadratic surds and numerical otherwise; eigenvectors are given for rational eigenvalues only, and complex eigenvalues are reported as complex but not computed.
 - Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals (a singularity inside the interval) are detected and reported as an error rather than evaluated. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).
 - Square roots are simplified to `k√m` and like surds are combined (`√8 + √2` gives `3√2`), but unlike surds (`√3 + √2`) are not combined, denominators are not rationalised (`1/√2`), and only square roots are simplified (not cube roots). Rational expressions are cancelled only for polynomials in one variable.
 - On a narrow terminal a wide matrix is shown in blocks of columns (`Columns 1-4`, `Columns 5-8`) and a long input is broken after the commas of its arguments. Other very long expressions in the working are not broken and can scroll sideways.

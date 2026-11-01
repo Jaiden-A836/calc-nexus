@@ -1,0 +1,133 @@
+//! Interactive prompt: history, completion and hints via rustyline.
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use rustyline::completion::{Completer, Pair};
+use rustyline::error::ReadlineError;
+use rustyline::highlight::Highlighter;
+use rustyline::hint::{Hinter, HistoryHinter};
+use rustyline::history::FileHistory;
+use rustyline::validate::Validator;
+use rustyline::{Context, Editor, Helper};
+
+use crate::command::COMMAND_NAMES;
+use crate::mode::Mode;
+use crate::session::{Reply, Session};
+use crate::terminal::ColorLevel;
+use crate::theme::{Role, paint};
+
+const PROMPT: &str = "calc> ";
+
+struct NexusHelper {
+    hinter: HistoryHinter,
+    color: ColorLevel,
+}
+
+impl Helper for NexusHelper {}
+impl Validator for NexusHelper {}
+
+impl Completer for NexusHelper {
+    type Candidate = Pair;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _ctx: &Context<'_>,
+    ) -> rustyline::Result<(usize, Vec<Pair>)> {
+        let head = &line[..pos];
+        if !head.starts_with('/') {
+            return Ok((pos, Vec::new()));
+        }
+        let (start, candidates): (usize, Vec<String>) = match head.split_once(char::is_whitespace) {
+            None => (1, COMMAND_NAMES.iter().map(|c| c.to_string()).collect()),
+            Some((command, rest)) => {
+                let start = pos - rest.trim_start().len();
+                let options = match command {
+                    "/mode" => Mode::ALL.iter().map(|m| m.name().to_lowercase()).collect(),
+                    "/auto" => vec!["on".into(), "off".into()],
+                    _ => Vec::new(),
+                };
+                (start, options)
+            }
+        };
+        let prefix = head[start..].to_lowercase();
+        let pairs = candidates
+            .into_iter()
+            .filter(|c| c.starts_with(&prefix))
+            .map(|c| Pair {
+                display: c.clone(),
+                replacement: c,
+            })
+            .collect();
+        Ok((start, pairs))
+    }
+}
+
+impl Hinter for NexusHelper {
+    type Hint = String;
+
+    fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<String> {
+        self.hinter.hint(line, pos, ctx)
+    }
+}
+
+impl Highlighter for NexusHelper {
+    fn highlight_prompt<'b, 's: 'b, 'p: 'b>(
+        &'s self,
+        prompt: &'p str,
+        _default: bool,
+    ) -> Cow<'b, str> {
+        Cow::Owned(paint(self.color, Role::Accent, prompt))
+    }
+
+    fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
+        Cow::Owned(paint(self.color, Role::Muted, hint))
+    }
+}
+
+/// Runs the interactive loop until the user quits.
+pub fn run(
+    session: &mut Session,
+    history_path: Option<&Path>,
+    color: ColorLevel,
+) -> rustyline::Result<()> {
+    let mut editor: Editor<NexusHelper, FileHistory> = Editor::new()?;
+    editor.set_helper(Some(NexusHelper {
+        hinter: HistoryHinter::new(),
+        color,
+    }));
+    if let Some(path) = history_path {
+        // A missing history file is normal on first run.
+        let _ = editor.load_history(path);
+    }
+
+    println!("{}", session.banner());
+    loop {
+        match editor.readline(PROMPT) {
+            Ok(line) => {
+                if !line.trim().is_empty() {
+                    let _ = editor.add_history_entry(line.as_str());
+                }
+                match session.handle(&line) {
+                    Reply::Output(text) if text.is_empty() => {}
+                    Reply::Output(text) => println!("{text}\n"),
+                    Reply::Error(text) => println!("{text}\n"),
+                    Reply::Quit => break,
+                }
+            }
+            Err(ReadlineError::Interrupted) => continue,
+            Err(ReadlineError::Eof) => break,
+            Err(e) => return Err(e),
+        }
+    }
+
+    if let Some(path) = history_path {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = editor.save_history(path);
+    }
+    Ok(())
+}

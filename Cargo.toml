@@ -1,0 +1,25 @@
+[package]
+name = "calc-nexus"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight, Rust-powered terminal calculator with line-by-line working and verified results."
+license = "MIT"
+repository = "https://github.com/Jaiden-A836/calc-nexus"
+readme = "README.md"
+keywords = ["calculator", "math", "cli", "terminal"]
+categories = ["command-line-utilities", "mathematics"]
+
+[dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+directories = "6.0.0"
+num-bigint = "0.4"
+num-integer = "0.1.47"
+num-rational = "0.4.2"
+num-traits = "0.2.19"
+rustyline = "19.0.0"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.1.8"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,20 @@
+//! Calc-Nexus: a terminal calculator that shows its working.
+
+pub mod auto;
+pub mod cli;
+pub mod command;
+pub mod config;
+pub mod engine;
+pub mod error;
+pub mod expr;
+pub mod lexer;
+pub mod mode;
+pub mod number;
+pub mod parser;
+pub mod render;
+pub mod repl;
+pub mod session;
+pub mod solution;
+pub mod terminal;
+pub mod theme;
+pub mod verify;

@@ -53,13 +53,17 @@ fn main() -> ExitCode {
                 eprintln!("{text}");
                 ExitCode::FAILURE
             }
-            Reply::Quit => ExitCode::SUCCESS,
+            Reply::Clear | Reply::Quit => ExitCode::SUCCESS,
         };
     }
 
     let history = config_path.as_deref().map(config::history_path);
     let color = caps.color;
-    let mut session = Session::new(settings, config_path, caps);
+    let entries = history
+        .as_deref()
+        .map(config::load_history)
+        .unwrap_or_default();
+    let mut session = Session::new(settings, config_path, caps).with_history(entries);
     match repl::run(&mut session, history.as_deref(), color) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

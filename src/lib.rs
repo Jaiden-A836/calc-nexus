@@ -17,4 +17,6 @@ pub mod session;
 pub mod solution;
 pub mod terminal;
 pub mod theme;
+pub mod units;
+pub mod value;
 pub mod verify;

@@ -28,7 +28,7 @@ fn defaults_match_the_specified_startup_state() {
 fn calculates_with_working_and_answer() {
     let text = output(session().handle("(1 + 2) * 3"));
     assert!(text.contains("= 3 * 3"));
-    assert!(text.contains("Answer  9"));
+    assert!(text.contains("Answer    9"));
 }
 
 #[test]
@@ -55,9 +55,9 @@ fn auto_off_keeps_arithmetic_identical_but_drops_shorthand() {
     let off = output(s.handle("50 * 20%"));
     assert_eq!(on, off);
     assert!(matches!(s.handle("20% of 50"), Reply::Error(_)));
-    assert!(output(s.handle("200 + 10%")).contains("Answer  200.1"));
+    assert!(output(s.handle("200 + 10%")).contains("Answer    200.1"));
     s.handle("/auto on");
-    assert!(output(s.handle("200 + 10%")).contains("Answer  220"));
+    assert!(output(s.handle("200 + 10%")).contains("Answer    220"));
 }
 
 #[test]
@@ -85,4 +85,85 @@ fn quit_and_bad_commands() {
     assert_eq!(s.handle("/quit"), Reply::Quit);
     assert!(matches!(s.handle("/nope"), Reply::Error(_)));
     assert_eq!(s.handle("   "), Reply::Output(String::new()));
+}
+
+fn solver_session() -> Session {
+    let mut s = session();
+    s.handle("/mode solver");
+    s
+}
+
+#[test]
+fn angle_setting_changes_trigonometry_consistently() {
+    let mut s = session();
+    s.handle("/mode scientific");
+    assert!(output(s.handle("sin(30)")).contains("Answer    1/2"));
+    s.handle("/angle radians");
+    let text = output(s.handle("sin(30)"));
+    assert!(text.contains("~= -0.988031624"), "{text}");
+    assert!(output(s.handle("sin(pi/6)")).contains("Answer    1/2"));
+    s.handle("/angle degrees");
+    assert!(output(s.handle("sin(30)")).contains("Answer    1/2"));
+}
+
+#[test]
+fn history_lists_and_reruns_calculations() {
+    let mut s = session();
+    s.handle("2 + 2");
+    s.handle("2 + 2");
+    s.handle("3 * 3");
+    s.handle("1 / 0");
+    assert_eq!(s.history(), ["2 + 2", "3 * 3"]);
+    let list = output(s.handle("/history"));
+    assert!(list.contains("2 + 2") && list.contains("3 * 3"));
+    let rerun = output(s.handle("/history 2"));
+    assert!(rerun.contains("Answer    9"));
+    assert!(matches!(s.handle("/history 9"), Reply::Error(_)));
+    s.handle("/history clear");
+    assert!(s.history().is_empty());
+}
+
+#[test]
+fn steps_setting_hides_working() {
+    let mut s = session();
+    s.handle("/steps off");
+    let text = output(s.handle("2 + 3 * 4"));
+    assert!(!text.contains("3 * 4 = 12"));
+    assert!(text.contains("Answer    14"));
+}
+
+#[test]
+fn unicode_and_notation_settings() {
+    let mut s = solver_session();
+    s.handle("/format sci");
+    let text = output(s.handle("sqrt(2) * 1000000"));
+    assert!(text.contains("e6"), "{text}");
+}
+
+#[test]
+fn all_new_settings_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut s = Session::new(Settings::default(), Some(path.clone()), Capabilities::PLAIN);
+    s.handle("/angle radians");
+    s.handle("/format sci");
+    s.handle("/steps off");
+    s.handle("/color never");
+    let saved = Settings::load(&path).unwrap();
+    assert_eq!(saved.angle.name(), "radians");
+    assert_eq!(saved.notation.name(), "scientific");
+    assert!(!saved.steps);
+    // A new session starts from the saved file.
+    let restarted = Session::new(saved, Some(path), Capabilities::PLAIN);
+    assert_eq!(restarted.settings().angle.name(), "radians");
+}
+
+#[test]
+fn clear_and_help_commands() {
+    let mut s = session();
+    assert_eq!(s.handle("/clear"), Reply::Clear);
+    let help = output(s.handle("/help"));
+    for cmd in ["/mode", "/angle", "/history", "/steps", "/clear", "/exit"] {
+        assert!(help.contains(cmd), "help should mention {cmd}");
+    }
 }

@@ -3,17 +3,24 @@
 use std::path::PathBuf;
 
 use crate::auto::suggest_mode;
-use crate::command::{Command, parse_command};
+use crate::command::{Command, HistoryArg, parse_command};
 use crate::config::Settings;
-use crate::engine::{Context, solve};
+use crate::engine::{Context, Variables, formulas, solve};
+use crate::error::CalcError;
 use crate::render::Renderer;
+use crate::solution::Solution;
 use crate::terminal::Capabilities;
+use crate::units::{UNITS, dim_name};
+
+/// Most calculations kept in the in-memory history.
+const HISTORY_LIMIT: usize = 1000;
 
 /// Result of handling one line of input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     Output(String),
     Error(String),
+    Clear,
     Quit,
 }
 
@@ -21,6 +28,8 @@ pub struct Session {
     settings: Settings,
     config_path: Option<PathBuf>,
     caps: Capabilities,
+    history: Vec<String>,
+    vars: Variables,
 }
 
 impl Session {
@@ -30,15 +39,33 @@ impl Session {
             settings,
             config_path,
             caps,
+            history: Vec::new(),
+            vars: Variables::new(),
         }
+    }
+
+    /// Seeds the calculation history (for example from the previous session).
+    pub fn with_history(mut self, mut entries: Vec<String>) -> Self {
+        let excess = entries.len().saturating_sub(HISTORY_LIMIT);
+        entries.drain(..excess);
+        self.history = entries;
+        self
     }
 
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
 
+    pub fn capabilities(&self) -> Capabilities {
+        self.caps
+    }
+
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
     pub fn renderer(&self) -> Renderer {
-        Renderer::new(self.caps, self.settings.precision)
+        Renderer::new(self.caps, self.settings.precision).with_notation(self.settings.notation)
     }
 
     pub fn banner(&self) -> String {
@@ -56,17 +83,36 @@ impl Session {
                 Err(message) => Reply::Error(self.renderer().error_line(&message)),
             };
         }
-        self.calculate(line)
+        let reply = self.calculate(line);
+        if matches!(reply, Reply::Output(_))
+            && self.history.last().map(String::as_str) != Some(line)
+        {
+            self.history.push(line.to_string());
+            if self.history.len() > HISTORY_LIMIT {
+                self.history.remove(0);
+            }
+        }
+        reply
     }
 
-    fn calculate(&self, line: &str) -> Reply {
-        let ctx = Context {
+    fn context(&self) -> Context<'_> {
+        Context {
             mode: self.settings.mode,
             auto: self.settings.auto,
-        };
+            angle: self.settings.angle,
+            vars: &self.vars,
+        }
+    }
+
+    /// Solves `line` with the current settings.
+    pub fn solve(&self, line: &str) -> Result<Solution, CalcError> {
+        solve(line, self.context())
+    }
+
+    fn calculate(&mut self, line: &str) -> Reply {
         let r = self.renderer();
-        match solve(line, ctx) {
-            Ok(solution) => Reply::Output(r.solution(&solution)),
+        match self.solve(line) {
+            Ok(solution) => Reply::Output(r.solution(&solution, self.settings.steps)),
             Err(error) => {
                 let suggestion = self.settings.auto.then(|| suggest_mode(&error)).flatten();
                 Reply::Error(r.calc_error(line, &error, suggestion))
@@ -76,26 +122,130 @@ impl Session {
 
     fn run_command(&mut self, command: Command) -> Reply {
         let r = self.renderer();
+        let show = |s: &Settings| Reply::Output(r.settings_block(s, false));
         match command {
             Command::Quit => Reply::Quit,
+            Command::Clear => Reply::Clear,
             Command::Help => Reply::Output(r.help()),
-            Command::Settings => Reply::Output(r.settings_block(&self.settings)),
+            Command::Settings => Reply::Output(r.settings_block(&self.settings, true)),
             Command::Mode(None) => Reply::Output(r.modes_list(self.settings.mode)),
+            Command::Auto(None) | Command::Precision(None) => show(&self.settings),
+            Command::Angle(None) => {
+                Reply::Output(r.notice(&format!("Angle: {}", self.settings.angle.name())))
+            }
+            Command::Format(None) => {
+                Reply::Output(r.notice(&format!("Format: {}", self.settings.notation.name())))
+            }
+            Command::Steps(None) => Reply::Output(r.notice(&format!(
+                "Steps: {}",
+                if self.settings.steps { "ON" } else { "OFF" }
+            ))),
+            Command::Color(None) => {
+                Reply::Output(r.notice(&format!("Color: {:?}", self.settings.color).to_lowercase()))
+            }
             Command::Mode(Some(mode)) => {
                 self.settings.mode = mode;
                 self.changed(format!("Mode set to {mode}."))
             }
-            Command::Auto(None) => Reply::Output(r.settings_block(&self.settings)),
             Command::Auto(Some(on)) => {
                 self.settings.auto = on;
                 self.changed(format!("Auto {}.", if on { "ON" } else { "OFF" }))
             }
-            Command::Precision(None) => Reply::Output(r.settings_block(&self.settings)),
             Command::Precision(Some(n)) => {
                 self.settings.precision = n;
                 self.changed(format!("Precision set to {n} decimal places."))
             }
+            Command::Angle(Some(angle)) => {
+                self.settings.angle = angle;
+                self.changed(format!("Angles are now in {}.", angle.name()))
+            }
+            Command::Format(Some(notation)) => {
+                self.settings.notation = notation;
+                self.changed(format!("Format set to {}.", notation.name()))
+            }
+            Command::Steps(Some(on)) => {
+                self.settings.steps = on;
+                self.changed(format!("Steps {}.", if on { "ON" } else { "OFF" }))
+            }
+            Command::Color(Some(choice)) => {
+                self.settings.color = choice;
+                self.caps = Capabilities::detect(&self.settings);
+                self.changed(format!(
+                    "Color set to {}.",
+                    format!("{choice:?}").to_lowercase()
+                ))
+            }
+            Command::History(arg) => self.history_command(arg),
+            Command::Vars => Reply::Output(self.vars_list()),
+            Command::Units => {
+                let rows: Vec<_> = UNITS
+                    .iter()
+                    .map(|d| (d.names.join(", "), dim_name(&d.dim)))
+                    .collect();
+                Reply::Output(r.list("Units", &rows))
+            }
+            Command::Formulas => {
+                let rows: Vec<_> = formulas::all()
+                    .iter()
+                    .map(|f| (f.id.to_string(), f.title.to_string()))
+                    .collect();
+                Reply::Output(r.list(
+                    "Formulas (solve for any unknown: name(a = ..., b = ...))",
+                    &rows,
+                ))
+            }
         }
+    }
+
+    fn history_command(&mut self, arg: HistoryArg) -> Reply {
+        let r = self.renderer();
+        match arg {
+            HistoryArg::List if self.history.is_empty() => {
+                Reply::Output(r.notice("No calculations yet."))
+            }
+            HistoryArg::List => {
+                let rows: Vec<_> = self
+                    .history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, entry)| {
+                        let summary = self
+                            .solve(entry)
+                            .map(|s| r.plain().summary(&s))
+                            .unwrap_or_default();
+                        ((i + 1).to_string(), format!("{entry}   {summary}"))
+                    })
+                    .collect();
+                Reply::Output(r.list("History (/history n re-runs an entry)", &rows))
+            }
+            HistoryArg::Clear => {
+                self.history.clear();
+                Reply::Output(r.notice("History cleared."))
+            }
+            HistoryArg::Run(n) => match self.history.get(n - 1).cloned() {
+                Some(entry) => {
+                    let header = r.notice(&format!("#{n}: {entry}"));
+                    match self.calculate(&entry) {
+                        Reply::Output(text) => Reply::Output(format!("{header}\n{text}")),
+                        other => other,
+                    }
+                }
+                None => Reply::Error(r.error_line(&format!("no history entry {n}"))),
+            },
+        }
+    }
+
+    fn vars_list(&self) -> String {
+        let r = self.renderer();
+        if self.vars.is_empty() {
+            return r.notice("No stored values. Assign one with: A = [[1, 2], [3, 4]]");
+        }
+        let rows: Vec<_> = self
+            .vars
+            .iter()
+            .map(|(k, v)| (k.clone(), r.expr(v)))
+            .collect();
+        r.list("Stored values", &rows)
     }
 
     /// Saves settings (when a path is configured) and reports the change.

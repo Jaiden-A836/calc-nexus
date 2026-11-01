@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use rustyline::completion::{Completer, Pair};
+use rustyline::config::Configurer;
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::{Hinter, HistoryHinter};
@@ -12,6 +13,7 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Editor, Helper};
 
 use crate::command::COMMAND_NAMES;
+use crate::config;
 use crate::mode::Mode;
 use crate::session::{Reply, Session};
 use crate::terminal::ColorLevel;
@@ -94,6 +96,7 @@ pub fn run(
     color: ColorLevel,
 ) -> rustyline::Result<()> {
     let mut editor: Editor<NexusHelper, FileHistory> = Editor::new()?;
+    editor.set_max_history_size(config::HISTORY_FILE_LIMIT)?;
     editor.set_helper(Some(NexusHelper {
         hinter: HistoryHinter::new(),
         color,
@@ -105,6 +108,9 @@ pub fn run(
 
     println!("{}", session.banner());
     loop {
+        if let Some(helper) = editor.helper_mut() {
+            helper.color = session.capabilities().color;
+        }
         match editor.readline(PROMPT) {
             Ok(line) => {
                 if !line.trim().is_empty() {
@@ -114,6 +120,7 @@ pub fn run(
                     Reply::Output(text) if text.is_empty() => {}
                     Reply::Output(text) => println!("{text}\n"),
                     Reply::Error(text) => println!("{text}\n"),
+                    Reply::Clear => editor.clear_screen()?,
                     Reply::Quit => break,
                 }
             }

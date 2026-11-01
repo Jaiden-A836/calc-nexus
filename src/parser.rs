@@ -1,26 +1,43 @@
-//! Pratt-style parser producing an [`Expr`].
+//! Recursive-descent parser producing an [`Expr`].
 //!
 //! Grammar (lowest to highest precedence):
 //! ```text
+//! input   := eq (";" eq)*                       several equations form a system
+//! eq      := convert ("=" convert)?
+//! convert := ratio ("to" | "in" unit)?          (shorthand only)
+//! ratio   := add (":" add)?
 //! add     := mul (("+" | "-") mul)*
-//! mul     := unary (("*" | "/" | "of"* | implicit) unary)*
+//! mul     := unary (("*" | "/" | "of" | implicit) unary)*   (of, implicit: shorthand only)
 //! unary   := ("-" | "+") unary | power
-//! power   := postfix ("^" unary)?          (right associative)
-//! postfix := atom "%"*
-//! atom    := number | name | name "(" args ")" | "(" add ")"
+//! power   := postfix ("^" unary)?               right associative
+//! postfix := atom ("%" | "!")*
+//! atom    := number unit? | name | name "(" args ")" | "(" convert ")" | "[" list "]"
 //! ```
-//! `*` marks operators only accepted when [`ParseOptions::shorthand`] is set.
 
 use num_traits::Zero;
 
 use crate::error::ParseError;
 use crate::expr::{BinOp, Expr};
 use crate::lexer::{Spanned, Token, lex};
+use crate::mode::is_function_name;
+use crate::units::{self, Unit};
+use crate::value::Scalar;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct ParseOptions {
-    /// Accept `x% of y` and implicit multiplication such as `2(3+4)`.
+    /// Accept `x% of y`, `to`/`in` conversions and implicit multiplication.
     pub shorthand: bool,
+    /// Treat a known unit after a number as part of a quantity (`5 km`).
+    pub units: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            shorthand: false,
+            units: true,
+        }
+    }
 }
 
 pub fn parse(input: &str, options: ParseOptions) -> Result<Expr, ParseError> {
@@ -34,18 +51,37 @@ pub fn parse(input: &str, options: ParseOptions) -> Result<Expr, ParseError> {
         end: input.len(),
         options,
     };
-    let expr = parser.add()?;
+    let mut statements = vec![parser.eq()?];
+    while matches!(parser.peek_token(), Some(Token::Semi)) {
+        parser.bump();
+        if parser.peek().is_none() {
+            break;
+        }
+        statements.push(parser.eq()?);
+    }
     match parser.peek() {
-        None => Ok(expr),
+        None => {}
         Some(Spanned {
             token: Token::RParen,
             offset,
-        }) => Err(ParseError::new("unmatched `)`", *offset)),
-        Some(s) => Err(ParseError::new(
-            format!("unexpected {}", s.token.describe()),
-            s.offset,
-        )),
+        }) => {
+            return Err(ParseError::new("unmatched `)`", *offset));
+        }
+        Some(s) => {
+            return Err(ParseError::new(
+                format!("unexpected {}", s.token.describe()),
+                s.offset,
+            ));
+        }
     }
+    Ok(if statements.len() == 1 {
+        statements.pop().expect("one statement")
+    } else {
+        Expr::Call {
+            name: "system".into(),
+            args: statements,
+        }
+    })
 }
 
 struct Parser {
@@ -53,6 +89,10 @@ struct Parser {
     pos: usize,
     end: usize,
     options: ParseOptions,
+}
+
+fn is_keyword(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "of" | "to" | "in")
 }
 
 impl Parser {
@@ -64,6 +104,10 @@ impl Parser {
         self.peek().map(|s| &s.token)
     }
 
+    fn peek_at(&self, ahead: usize) -> Option<&Token> {
+        self.tokens.get(self.pos + ahead).map(|s| &s.token)
+    }
+
     fn bump(&mut self) -> Option<Spanned> {
         let t = self.tokens.get(self.pos).cloned();
         self.pos += 1;
@@ -72,6 +116,40 @@ impl Parser {
 
     fn offset(&self) -> usize {
         self.peek().map_or(self.end, |s| s.offset)
+    }
+
+    fn peek_keyword(&self, word: &str) -> bool {
+        matches!(self.peek_token(), Some(Token::Ident(n)) if n.eq_ignore_ascii_case(word))
+    }
+
+    fn eq(&mut self) -> Result<Expr, ParseError> {
+        let lhs = self.convert()?;
+        if matches!(self.peek_token(), Some(Token::Eq)) {
+            self.bump();
+            let rhs = self.convert()?;
+            return Ok(Expr::Eq(Box::new(lhs), Box::new(rhs)));
+        }
+        Ok(lhs)
+    }
+
+    fn convert(&mut self) -> Result<Expr, ParseError> {
+        let expr = self.ratio()?;
+        if self.options.shorthand && (self.peek_keyword("to") || self.peek_keyword("in")) {
+            self.bump();
+            let unit = self.unit_expr()?;
+            return Ok(Expr::Convert(Box::new(expr), unit));
+        }
+        Ok(expr)
+    }
+
+    fn ratio(&mut self) -> Result<Expr, ParseError> {
+        let a = self.add()?;
+        if matches!(self.peek_token(), Some(Token::Colon)) {
+            self.bump();
+            let b = self.add()?;
+            return Ok(Expr::Ratio(Box::new(a), Box::new(b)));
+        }
+        Ok(a)
     }
 
     fn add(&mut self) -> Result<Expr, ParseError> {
@@ -101,10 +179,14 @@ impl Parser {
                     lhs = Expr::binary(BinOp::Div, lhs, rhs);
                     continue;
                 }
-                Some(Token::Ident(name)) if self.options.shorthand && name == "of" => {
+                Some(Token::Ident(_)) if self.options.shorthand && self.peek_keyword("of") => {
                     self.bump();
                 }
-                Some(Token::LParen | Token::Ident(_))
+                Some(Token::Ident(name))
+                    if self.options.shorthand
+                        && !is_keyword(name)
+                        && self.can_imply_multiplication(&lhs) => {}
+                Some(Token::LParen)
                     if self.options.shorthand && self.can_imply_multiplication(&lhs) => {}
                 _ => break,
             }
@@ -114,11 +196,20 @@ impl Parser {
         Ok(lhs)
     }
 
-    /// Implicit multiplication follows a number or a parenthesised group.
+    /// Implicit multiplication follows a number, name, call or parenthesised group.
     fn can_imply_multiplication(&self, lhs: &Expr) -> bool {
-        matches!(lhs, Expr::Num(_) | Expr::Group(_))
-            || matches!(lhs, Expr::Binary { op: BinOp::Mul, rhs, .. }
-                if matches!(**rhs, Expr::Num(_) | Expr::Group(_)))
+        let tail = match lhs {
+            Expr::Binary {
+                op: BinOp::Mul,
+                rhs,
+                ..
+            } => rhs,
+            other => other,
+        };
+        matches!(
+            tail,
+            Expr::Num(_) | Expr::Group(_) | Expr::Ident(_) | Expr::Call { .. } | Expr::Qty(..)
+        )
     }
 
     fn unary(&mut self) -> Result<Expr, ParseError> {
@@ -128,6 +219,7 @@ impl Parser {
                 let operand = self.unary()?;
                 Ok(match operand {
                     Expr::Num(n) if !n.is_zero() => Expr::Num(-n),
+                    Expr::Qty(s, u) if !s.is_zero() => Expr::Qty(s.neg(), u),
                     other => Expr::Neg(Box::new(other)),
                 })
             }
@@ -151,9 +243,13 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, ParseError> {
         let mut expr = self.atom()?;
-        while matches!(self.peek_token(), Some(Token::Percent)) {
+        loop {
+            match self.peek_token() {
+                Some(Token::Percent) => expr = Expr::Percent(Box::new(expr)),
+                Some(Token::Bang) => expr = Expr::Factorial(Box::new(expr)),
+                _ => break,
+            }
             self.bump();
-            expr = Expr::Percent(Box::new(expr));
         }
         Ok(expr)
     }
@@ -167,21 +263,20 @@ impl Parser {
             ));
         };
         match spanned.token {
-            Token::Number(n) => Ok(Expr::Num(n)),
-            Token::Ident(name) => {
-                if matches!(self.peek_token(), Some(Token::LParen)) {
-                    self.bump();
-                    let args = self.arguments()?;
-                    Ok(Expr::Call { name, args })
-                } else {
-                    Ok(Expr::Ident(name))
+            Token::Number(n) => {
+                if self.options.units && self.at_unit() {
+                    let unit = self.unit_expr()?;
+                    return Ok(Expr::Qty(Scalar::Exact(n), unit));
                 }
+                Ok(Expr::Num(n))
             }
+            Token::Ident(name) => self.name(name),
             Token::LParen => {
-                let inner = self.add()?;
-                self.expect_rparen(spanned.offset)?;
+                let inner = self.convert()?;
+                self.expect(&Token::RParen, spanned.offset, "missing `)` for this `(`")?;
                 Ok(Expr::Group(Box::new(inner)))
             }
+            Token::LBracket => self.bracket(spanned.offset),
             other => Err(ParseError::new(
                 format!("expected a value but found {}", other.describe()),
                 spanned.offset,
@@ -189,32 +284,190 @@ impl Parser {
         }
     }
 
-    fn arguments(&mut self) -> Result<Vec<Expr>, ParseError> {
-        let open = self.tokens[self.pos - 1].offset;
+    fn name(&mut self, raw: String) -> Result<Expr, ParseError> {
+        let lower = raw.to_lowercase();
+        let called = matches!(self.peek_token(), Some(Token::LParen));
+        let known_fn = is_function_name(&lower);
+        // `x(y + 1)` is multiplication unless `x` names a function (or shorthand is off).
+        if called && (known_fn || !self.options.shorthand) {
+            let open = self.offset();
+            self.bump();
+            let name = if known_fn { lower } else { raw };
+            if name == "convert" {
+                let value = self.eq()?;
+                self.expect(
+                    &Token::Comma,
+                    open,
+                    "convert expects a value and a target unit",
+                )?;
+                let unit = self.unit_expr()?;
+                self.expect(&Token::RParen, open, "missing `)` for this `(`")?;
+                return Ok(Expr::Convert(Box::new(value), unit));
+            }
+            let args = self.arguments(open)?;
+            return Ok(Expr::Call { name, args });
+        }
+        Ok(Expr::Ident(match lower.as_str() {
+            "pi" => lower,
+            _ => raw,
+        }))
+    }
+
+    fn arguments(&mut self, open: usize) -> Result<Vec<Expr>, ParseError> {
         let mut args = Vec::new();
         if matches!(self.peek_token(), Some(Token::RParen)) {
             self.bump();
             return Ok(args);
         }
         loop {
-            args.push(self.add()?);
+            args.push(self.eq()?);
             if matches!(self.peek_token(), Some(Token::Comma)) {
                 self.bump();
             } else {
-                self.expect_rparen(open)?;
+                self.expect(&Token::RParen, open, "missing `)` for this `(`")?;
                 return Ok(args);
             }
         }
     }
 
-    fn expect_rparen(&mut self, open_offset: usize) -> Result<(), ParseError> {
-        match self.peek_token() {
-            Some(Token::RParen) => {
-                self.bump();
-                Ok(())
-            }
-            _ => Err(ParseError::new("missing `)` for this `(`", open_offset)),
+    fn expect(&mut self, token: &Token, at: usize, message: &str) -> Result<(), ParseError> {
+        if self.peek_token() == Some(token) {
+            self.bump();
+            Ok(())
+        } else {
+            Err(ParseError::new(message, at))
         }
+    }
+
+    /// Parses `[1, 2, 3]` (vector), `[[1, 2], [3, 4]]` or `[1, 2; 3, 4]` (matrix).
+    fn bracket(&mut self, open: usize) -> Result<Expr, ParseError> {
+        let mut rows: Vec<Vec<Expr>> = Vec::new();
+        let nested = matches!(self.peek_token(), Some(Token::LBracket));
+        if nested {
+            loop {
+                let row_open = self.offset();
+                self.expect(
+                    &Token::LBracket,
+                    row_open,
+                    "expected `[` to start a matrix row",
+                )?;
+                rows.push(self.elements(row_open)?);
+                if matches!(self.peek_token(), Some(Token::Comma)) {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&Token::RBracket, open, "missing `]` for this `[`")?;
+        } else {
+            rows.push(Vec::new());
+            loop {
+                if matches!(self.peek_token(), Some(Token::RBracket))
+                    && rows.last().is_some_and(Vec::is_empty)
+                {
+                    self.bump();
+                    break;
+                }
+                let item = self.convert()?;
+                rows.last_mut().expect("row exists").push(item);
+                match self.peek_token() {
+                    Some(Token::Comma) => {
+                        self.bump();
+                    }
+                    Some(Token::Semi) => {
+                        self.bump();
+                        rows.push(Vec::new());
+                    }
+                    _ => {
+                        self.expect(&Token::RBracket, open, "missing `]` for this `[`")?;
+                        break;
+                    }
+                }
+            }
+        }
+        if rows.iter().any(Vec::is_empty) {
+            return Err(ParseError::new("empty vector or matrix row", open));
+        }
+        if rows.iter().any(|r| r.len() != rows[0].len()) {
+            return Err(ParseError::new(
+                "matrix rows must all have the same length",
+                open,
+            ));
+        }
+        Ok(if rows.len() == 1 && !nested {
+            Expr::Vector(rows.pop().expect("one row"))
+        } else {
+            Expr::Matrix(rows)
+        })
+    }
+
+    fn elements(&mut self, open: usize) -> Result<Vec<Expr>, ParseError> {
+        let mut out = Vec::new();
+        loop {
+            out.push(self.convert()?);
+            if matches!(self.peek_token(), Some(Token::Comma)) {
+                self.bump();
+            } else {
+                self.expect(&Token::RBracket, open, "missing `]` for this `[`")?;
+                return Ok(out);
+            }
+        }
+    }
+
+    fn at_unit(&self) -> bool {
+        match (self.peek_token(), self.peek_at(1)) {
+            (Some(Token::Ident(n)), next) => {
+                !is_keyword(n) && units::lookup(n).is_some() && !matches!(next, Some(Token::LParen))
+            }
+            _ => false,
+        }
+    }
+
+    fn unit_expr(&mut self) -> Result<Unit, ParseError> {
+        let mut unit = self.unit_factor()?;
+        while matches!(self.peek_token(), Some(Token::Star | Token::Slash))
+            && matches!(self.peek_at(1), Some(Token::Ident(n)) if units::lookup(n).is_some())
+        {
+            let divide = matches!(self.bump().map(|s| s.token), Some(Token::Slash));
+            let next = self.unit_factor()?;
+            unit = if divide {
+                unit.div(&next)
+            } else {
+                unit.mul(&next)
+            };
+        }
+        Ok(unit)
+    }
+
+    fn unit_factor(&mut self) -> Result<Unit, ParseError> {
+        let offset = self.offset();
+        let Some(Spanned {
+            token: Token::Ident(name),
+            ..
+        }) = self.bump()
+        else {
+            return Err(ParseError::new("expected a unit", offset));
+        };
+        let def = units::lookup(&name)
+            .ok_or_else(|| ParseError::new(format!("unknown unit `{name}`"), offset))?;
+        let mut unit = Unit::of(def);
+        if matches!(self.peek_token(), Some(Token::Caret)) {
+            self.bump();
+            let negative = matches!(self.peek_token(), Some(Token::Minus));
+            if negative {
+                self.bump();
+            }
+            let at = self.offset();
+            match self.bump().map(|s| s.token) {
+                Some(Token::Number(n)) if n.is_integer() => {
+                    let exp = i32::try_from(n.to_integer())
+                        .map_err(|_| ParseError::new("unit exponent is too large", at))?;
+                    unit = unit.powi(if negative { -exp } else { exp });
+                }
+                _ => return Err(ParseError::new("unit exponents must be whole numbers", at)),
+            }
+        }
+        Ok(unit)
     }
 }
 
@@ -232,7 +485,13 @@ mod tests {
     }
 
     fn ps(input: &str) -> Result<Expr, ParseError> {
-        parse(input, ParseOptions { shorthand: true })
+        parse(
+            input,
+            ParseOptions {
+                shorthand: true,
+                units: true,
+            },
+        )
     }
 
     #[test]
@@ -268,12 +527,29 @@ mod tests {
     fn shorthand_is_gated() {
         assert!(parse("20% of 50", ParseOptions::default()).is_err());
         assert!(parse("2(3)", ParseOptions::default()).is_err());
+        assert!(parse("5 km to m", ParseOptions::default()).is_err());
         assert_eq!(
             ps("20% of 50").unwrap(),
             Expr::binary(BinOp::Mul, Expr::Percent(Box::new(num(20))), num(50))
         );
         assert!(ps("2(3 + 4)").is_ok());
         assert!(ps("(1 + 2)(3 + 4)").is_ok());
+        assert!(matches!(ps("5 km to m").unwrap(), Expr::Convert(..)));
+    }
+
+    #[test]
+    fn implicit_multiplication_with_names() {
+        assert_eq!(
+            ps("2x").unwrap(),
+            Expr::binary(BinOp::Mul, num(2), Expr::var("x"))
+        );
+        assert_eq!(ps("2(x + 1)").unwrap().names(), vec!["x"]);
+        // `x(x + 1)` is a product, not a call to a function named x.
+        assert!(matches!(
+            ps("x(x + 1)").unwrap(),
+            Expr::Binary { op: BinOp::Mul, .. }
+        ));
+        assert!(matches!(ps("sin(30)").unwrap(), Expr::Call { .. }));
     }
 
     #[test]
@@ -291,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_calls() {
+    fn parses_calls_equations_and_systems() {
         assert_eq!(
             p("max(1, 2)"),
             Expr::Call {
@@ -299,5 +575,38 @@ mod tests {
                 args: vec![num(1), num(2)]
             }
         );
+        assert!(matches!(ps("2x = 4").unwrap(), Expr::Eq(..)));
+        assert!(
+            matches!(ps("x + y = 3; x - y = 1").unwrap(), Expr::Call { name, args } if name == "system" && args.len() == 2)
+        );
+    }
+
+    #[test]
+    fn parses_quantities_and_units() {
+        let q = p("5 km/h");
+        assert!(matches!(q, Expr::Qty(..)));
+        // A division by a plain number is not part of the unit.
+        assert!(matches!(
+            p("10 m / 2 s"),
+            Expr::Binary { op: BinOp::Div, .. }
+        ));
+        assert!(matches!(p("-5 m"), Expr::Qty(s, _) if s.to_f64() == -5.0));
+    }
+
+    #[test]
+    fn parses_ratios_factorials_and_percent() {
+        assert!(matches!(p("3:4"), Expr::Ratio(..)));
+        assert!(matches!(p("5!"), Expr::Factorial(..)));
+        assert!(matches!(p("5%"), Expr::Percent(..)));
+    }
+
+    #[test]
+    fn parses_vectors_and_matrices() {
+        assert!(matches!(p("[1, 2, 3]"), Expr::Vector(v) if v.len() == 3));
+        assert!(matches!(p("[[1, 2], [3, 4]]"), Expr::Matrix(m) if m.len() == 2));
+        assert!(matches!(p("[1, 2; 3, 4]"), Expr::Matrix(m) if m.len() == 2));
+        assert!(matches!(p("[[1, 2, 3]]"), Expr::Matrix(m) if m.len() == 1));
+        assert!(parse("[[1, 2], [3]]", ParseOptions::default()).is_err());
+        assert!(parse("[1, 2", ParseOptions::default()).is_err());
     }
 }

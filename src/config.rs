@@ -23,6 +23,71 @@ pub enum Detect {
     Never,
 }
 
+/// Unit used for the argument of trigonometric functions and the result of inverse ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Angle {
+    #[default]
+    Degrees,
+    Radians,
+}
+
+impl Angle {
+    pub fn name(self) -> &'static str {
+        match self {
+            Angle::Degrees => "degrees",
+            Angle::Radians => "radians",
+        }
+    }
+}
+
+impl std::str::FromStr for Angle {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "degrees" | "degree" | "deg" | "d" => Ok(Angle::Degrees),
+            "radians" | "radian" | "rad" | "r" => Ok(Angle::Radians),
+            other => Err(format!(
+                "unknown angle unit `{other}` (expected degrees or radians)"
+            )),
+        }
+    }
+}
+
+/// How approximate numbers are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Notation {
+    /// Decimal, switching to scientific only for very large or small values.
+    #[default]
+    Standard,
+    Scientific,
+}
+
+impl Notation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Notation::Standard => "standard",
+            Notation::Scientific => "scientific",
+        }
+    }
+}
+
+impl std::str::FromStr for Notation {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" | "std" | "decimal" => Ok(Notation::Standard),
+            "scientific" | "sci" => Ok(Notation::Scientific),
+            other => Err(format!(
+                "unknown format `{other}` (expected standard or scientific)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -30,6 +95,10 @@ pub struct Settings {
     pub auto: bool,
     /// Decimal places used when showing approximations.
     pub precision: u32,
+    pub angle: Angle,
+    pub notation: Notation,
+    /// Show the line-by-line working (otherwise only the answer and check).
+    pub steps: bool,
     pub color: Detect,
     pub unicode: Detect,
 }
@@ -40,6 +109,9 @@ impl Default for Settings {
             mode: Mode::Simple,
             auto: true,
             precision: 10,
+            angle: Angle::Degrees,
+            notation: Notation::Standard,
+            steps: true,
             color: Detect::Auto,
             unicode: Detect::Auto,
         }
@@ -94,6 +166,20 @@ pub fn default_path() -> Option<PathBuf> {
         return Some(path.into());
     }
     ProjectDirs::from("", "", "calc-nexus").map(|d| d.config_dir().join("config.toml"))
+}
+
+/// Most entries kept in the history file.
+pub const HISTORY_FILE_LIMIT: usize = 1000;
+
+/// Calculation inputs saved by a previous session (commands are skipped).
+pub fn load_history(path: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('/'))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Command history lives beside the config file.

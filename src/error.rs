@@ -35,7 +35,7 @@ pub enum EvalError {
     FractionalExponent,
     #[error("exponent {0} is too large to evaluate exactly")]
     ExponentTooLarge(String),
-    #[error("`{name}` requires {required} mode (current mode: {current})")]
+    #[error("{name} requires {required} mode (current mode: {current})")]
     ModeRestricted {
         name: String,
         required: Mode,
@@ -45,6 +45,14 @@ pub enum EvalError {
     NotImplemented(String),
     #[error("unknown name `{0}`")]
     UnknownName(String),
+    #[error("{0}")]
+    Domain(String),
+    #[error("{0}")]
+    IncompatibleUnits(String),
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// Any failure produced while turning user input into a solution.

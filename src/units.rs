@@ -1,0 +1,490 @@
+//! Units, dimensions and exact unit conversion.
+
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{One, Zero};
+
+use crate::error::EvalError;
+
+/// Exponents of the SI base dimensions: length, mass, time, current,
+/// temperature, amount of substance, luminous intensity.
+pub type Dim = [i8; 7];
+
+pub const DIMENSIONLESS: Dim = [0; 7];
+
+const fn dim(l: i8, m: i8, t: i8, i: i8, th: i8, n: i8) -> Dim {
+    [l, m, t, i, th, n, 0]
+}
+
+/// A named unit with an exact factor to its coherent SI unit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnitDef {
+    pub names: &'static [&'static str],
+    pub dim: Dim,
+    num: i128,
+    den: i128,
+    /// For offset scales (Celsius, Fahrenheit): kelvin = value * factor + offset.
+    offset: Option<(i128, i128)>,
+}
+
+impl UnitDef {
+    pub fn symbol(&self) -> &'static str {
+        self.names[0]
+    }
+
+    pub fn factor(&self) -> BigRational {
+        BigRational::new(self.num.into(), self.den.into())
+    }
+
+    fn offset(&self) -> BigRational {
+        self.offset.map_or_else(BigRational::zero, |(n, d)| {
+            BigRational::new(n.into(), d.into())
+        })
+    }
+}
+
+const fn u(names: &'static [&'static str], dim: Dim, num: i128, den: i128) -> UnitDef {
+    UnitDef {
+        names,
+        dim,
+        num,
+        den,
+        offset: None,
+    }
+}
+
+const LEN: Dim = dim(1, 0, 0, 0, 0, 0);
+const MASS: Dim = dim(0, 1, 0, 0, 0, 0);
+const TIME: Dim = dim(0, 0, 1, 0, 0, 0);
+const CUR: Dim = dim(0, 0, 0, 1, 0, 0);
+const TEMP: Dim = dim(0, 0, 0, 0, 1, 0);
+const MOL: Dim = dim(0, 0, 0, 0, 0, 1);
+const VOL: Dim = dim(3, 0, 0, 0, 0, 0);
+const SPEED: Dim = dim(1, 0, -1, 0, 0, 0);
+const FORCE: Dim = dim(1, 1, -2, 0, 0, 0);
+const ENERGY: Dim = dim(2, 1, -2, 0, 0, 0);
+const POWER: Dim = dim(2, 1, -3, 0, 0, 0);
+const PRESSURE: Dim = dim(-1, 1, -2, 0, 0, 0);
+const FREQ: Dim = dim(0, 0, -1, 0, 0, 0);
+const CHARGE: Dim = dim(0, 0, 1, 1, 0, 0);
+const VOLT: Dim = dim(2, 1, -3, -1, 0, 0);
+const OHM: Dim = dim(2, 1, -3, -2, 0, 0);
+const FARAD: Dim = dim(-2, -1, 4, 2, 0, 0);
+
+pub static UNITS: &[UnitDef] = &[
+    u(&["m", "meter", "meters", "metre", "metres"], LEN, 1, 1),
+    u(
+        &["km", "kilometer", "kilometers", "kilometre", "kilometres"],
+        LEN,
+        1000,
+        1,
+    ),
+    u(&["cm", "centimeter", "centimeters"], LEN, 1, 100),
+    u(&["mm", "millimeter", "millimeters"], LEN, 1, 1000),
+    u(&["um", "µm", "μm", "micrometer"], LEN, 1, 1_000_000),
+    u(&["nm", "nanometer"], LEN, 1, 1_000_000_000),
+    u(&["mi", "mile", "miles"], LEN, 1_609_344, 1000),
+    u(&["yd", "yard", "yards"], LEN, 9144, 10_000),
+    u(&["ft", "foot", "feet"], LEN, 3048, 10_000),
+    u(&["inch", "inches"], LEN, 254, 10_000),
+    u(&["nmi"], LEN, 1852, 1),
+    u(&["kg", "kilogram", "kilograms"], MASS, 1, 1),
+    u(&["g", "gram", "grams"], MASS, 1, 1000),
+    u(&["mg", "milligram", "milligrams"], MASS, 1, 1_000_000),
+    u(&["tonne", "tonnes"], MASS, 1000, 1),
+    u(
+        &["lb", "lbs", "pound", "pounds"],
+        MASS,
+        45_359_237,
+        100_000_000,
+    ),
+    u(
+        &["oz", "ounce", "ounces"],
+        MASS,
+        28_349_523_125,
+        1_000_000_000_000,
+    ),
+    u(&["s", "sec", "second", "seconds"], TIME, 1, 1),
+    u(&["ms", "millisecond", "milliseconds"], TIME, 1, 1000),
+    u(&["us", "µs", "μs"], TIME, 1, 1_000_000),
+    u(&["min", "minute", "minutes"], TIME, 60, 1),
+    u(&["h", "hr", "hour", "hours"], TIME, 3600, 1),
+    u(&["day", "days"], TIME, 86_400, 1),
+    u(&["week", "weeks"], TIME, 604_800, 1),
+    u(&["yr", "year", "years"], TIME, 31_557_600, 1),
+    u(&["A", "amp", "amps", "ampere", "amperes"], CUR, 1, 1),
+    u(&["mA"], CUR, 1, 1000),
+    u(&["K", "kelvin"], TEMP, 1, 1),
+    UnitDef {
+        names: &["degC", "°C", "celsius"],
+        dim: TEMP,
+        num: 1,
+        den: 1,
+        offset: Some((27_315, 100)),
+    },
+    UnitDef {
+        names: &["degF", "°F", "fahrenheit"],
+        dim: TEMP,
+        num: 5,
+        den: 9,
+        offset: Some((45_967, 180)),
+    },
+    u(&["mol", "mole", "moles"], MOL, 1, 1),
+    u(
+        &["L", "l", "liter", "liters", "litre", "litres"],
+        VOL,
+        1,
+        1000,
+    ),
+    u(
+        &["mL", "ml", "milliliter", "milliliters"],
+        VOL,
+        1,
+        1_000_000,
+    ),
+    u(&["mph"], SPEED, 44_704, 100_000),
+    u(&["kph"], SPEED, 1000, 3600),
+    u(&["knot", "knots"], SPEED, 1852, 3600),
+    u(&["N", "newton", "newtons"], FORCE, 1, 1),
+    u(&["kN"], FORCE, 1000, 1),
+    u(&["J", "joule", "joules"], ENERGY, 1, 1),
+    u(&["kJ"], ENERGY, 1000, 1),
+    u(&["MJ"], ENERGY, 1_000_000, 1),
+    u(&["cal"], ENERGY, 4184, 1000),
+    u(&["kcal"], ENERGY, 4184, 1),
+    u(&["Wh"], ENERGY, 3600, 1),
+    u(&["kWh"], ENERGY, 3_600_000, 1),
+    u(&["eV"], ENERGY, 1_602_176_634, 10i128.pow(28)),
+    u(&["W", "watt", "watts"], POWER, 1, 1),
+    u(&["kW"], POWER, 1000, 1),
+    u(&["MW"], POWER, 1_000_000, 1),
+    u(&["Pa", "pascal"], PRESSURE, 1, 1),
+    u(&["kPa"], PRESSURE, 1000, 1),
+    u(&["MPa"], PRESSURE, 1_000_000, 1),
+    u(&["bar"], PRESSURE, 100_000, 1),
+    u(&["atm"], PRESSURE, 101_325, 1),
+    u(&["Hz", "hertz"], FREQ, 1, 1),
+    u(&["kHz"], FREQ, 1000, 1),
+    u(&["MHz"], FREQ, 1_000_000, 1),
+    u(&["C", "coulomb", "coulombs"], CHARGE, 1, 1),
+    u(&["V", "volt", "volts"], VOLT, 1, 1),
+    u(&["mV"], VOLT, 1, 1000),
+    u(&["kV"], VOLT, 1000, 1),
+    u(&["ohm", "ohms", "Ω"], OHM, 1, 1),
+    u(&["kohm", "kΩ"], OHM, 1000, 1),
+    u(&["F", "farad", "farads"], FARAD, 1, 1),
+];
+
+/// Units that name a coherent derived dimension, in preference order.
+const DERIVED: [&str; 8] = ["N", "J", "W", "Pa", "V", "ohm", "C", "F"];
+
+pub fn lookup(name: &str) -> Option<&'static UnitDef> {
+    UNITS.iter().find(|d| d.names.contains(&name))
+}
+
+fn base_def(index: usize) -> &'static UnitDef {
+    let name = ["m", "kg", "s", "A", "K", "mol"][index];
+    lookup(name).expect("base unit exists")
+}
+
+/// A product of unit powers, such as `m/s^2`.
+#[derive(Debug, Clone)]
+pub struct Unit {
+    terms: Vec<(&'static UnitDef, i32)>,
+}
+
+/// Units are equal when they have the same terms, in any order.
+impl PartialEq for Unit {
+    fn eq(&self, other: &Self) -> bool {
+        self.terms.len() == other.terms.len()
+            && self
+                .terms
+                .iter()
+                .all(|t| other.terms.iter().any(|o| o == t))
+    }
+}
+
+impl Unit {
+    pub fn of(def: &'static UnitDef) -> Self {
+        Self {
+            terms: vec![(def, 1)],
+        }
+    }
+
+    pub fn from_terms(terms: Vec<(&'static UnitDef, i32)>) -> Self {
+        let mut out: Vec<(&'static UnitDef, i32)> = Vec::new();
+        for (def, exp) in terms {
+            match out.iter_mut().find(|(d, _)| *d == def) {
+                Some((_, e)) => *e += exp,
+                None => out.push((def, exp)),
+            }
+        }
+        out.retain(|(_, e)| *e != 0);
+        Self { terms: out }
+    }
+
+    pub fn terms(&self) -> &[(&'static UnitDef, i32)] {
+        &self.terms
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    pub fn dim(&self) -> Dim {
+        let mut out = DIMENSIONLESS;
+        for (def, exp) in &self.terms {
+            for (o, d) in out.iter_mut().zip(def.dim) {
+                *o += d * (*exp as i8);
+            }
+        }
+        out
+    }
+
+    /// Factor converting one of this unit to coherent SI.
+    pub fn factor(&self) -> BigRational {
+        let mut out = BigRational::one();
+        for (def, exp) in &self.terms {
+            out *= pow_ratio(&def.factor(), *exp);
+        }
+        out
+    }
+
+    pub fn mul(&self, other: &Unit) -> Unit {
+        Unit::from_terms(self.terms.iter().chain(&other.terms).cloned().collect())
+    }
+
+    pub fn div(&self, other: &Unit) -> Unit {
+        self.mul(&other.powi(-1))
+    }
+
+    pub fn powi(&self, n: i32) -> Unit {
+        Unit::from_terms(self.terms.iter().map(|(d, e)| (*d, e * n)).collect())
+    }
+
+    /// True for a single offset-scale unit such as degC.
+    pub fn is_offset_scale(&self) -> bool {
+        self.terms.iter().any(|(d, _)| d.offset.is_some())
+    }
+
+    /// Coherent SI base units for a dimension (for example `kg*m/s^2`).
+    pub fn si_base(dim: &Dim) -> Unit {
+        // Conventional order: kg, m, s, A, K, mol.
+        Unit::from_terms(
+            [1, 0, 2, 3, 4, 5]
+                .into_iter()
+                .filter(|i| dim[*i] != 0)
+                .map(|i| (base_def(i), i32::from(dim[i])))
+                .collect(),
+        )
+    }
+
+    /// A named coherent unit (N, J, W, ...) with this unit's dimension, if one exists.
+    pub fn named_coherent(dim: &Dim) -> Option<Unit> {
+        DERIVED
+            .iter()
+            .filter_map(|n| lookup(n))
+            .find(|d| d.dim == *dim)
+            .map(Unit::of)
+    }
+
+    pub fn display(&self, unicode: bool) -> String {
+        let dot = if unicode { "·" } else { "*" };
+        let part = |(d, e): &(&UnitDef, i32)| {
+            if e.abs() == 1 {
+                d.symbol().to_string()
+            } else {
+                format!("{}^{}", d.symbol(), e.abs())
+            }
+        };
+        let num: Vec<_> = self
+            .terms
+            .iter()
+            .filter(|(_, e)| *e > 0)
+            .map(part)
+            .collect();
+        let den: Vec<_> = self
+            .terms
+            .iter()
+            .filter(|(_, e)| *e < 0)
+            .map(part)
+            .collect();
+        let top = if num.is_empty() {
+            "1".to_string()
+        } else {
+            num.join(dot)
+        };
+        match den.len() {
+            0 => top,
+            1 => format!("{top}/{}", den[0]),
+            _ => format!("{top}/({})", den.join(dot)),
+        }
+    }
+}
+
+fn pow_ratio(base: &BigRational, exp: i32) -> BigRational {
+    let k = exp.unsigned_abs();
+    let n: BigInt = base.numer().pow(k);
+    let d: BigInt = base.denom().pow(k);
+    if exp < 0 {
+        BigRational::new(d, n)
+    } else {
+        BigRational::new(n, d)
+    }
+}
+
+/// Converts `value` expressed in `from` into `to`.
+pub fn convert(value: &BigRational, from: &Unit, to: &Unit) -> Result<BigRational, EvalError> {
+    if from.dim() != to.dim() {
+        return Err(incompatible("convert", from, to));
+    }
+    if from.is_offset_scale() || to.is_offset_scale() {
+        let single = |u: &Unit| u.terms.len() == 1 && u.terms[0].1 == 1;
+        if !(single(from) && single(to)) {
+            return Err(EvalError::Domain(
+                "offset temperature scales (degC, degF) can only be converted directly, not combined with other units".into(),
+            ));
+        }
+        let (f, t) = (from.terms[0].0, to.terms[0].0);
+        let kelvin = value * f.factor() + f.offset();
+        return Ok((kelvin - t.offset()) / t.factor());
+    }
+    Ok(value * from.factor() / to.factor())
+}
+
+pub fn incompatible(action: &str, a: &Unit, b: &Unit) -> EvalError {
+    EvalError::IncompatibleUnits(format!(
+        "cannot {action} {} ({}) and {} ({})",
+        dim_name(&a.dim()),
+        a.display(false),
+        dim_name(&b.dim()),
+        b.display(false)
+    ))
+}
+
+/// Human name for a dimension, such as `force` or `length^2`.
+pub fn dim_name(d: &Dim) -> String {
+    const NAMED: &[(Dim, &str)] = &[
+        (DIMENSIONLESS, "dimensionless"),
+        (LEN, "length"),
+        (MASS, "mass"),
+        (TIME, "time"),
+        (CUR, "current"),
+        (TEMP, "temperature"),
+        (MOL, "amount"),
+        (dim(2, 0, 0, 0, 0, 0), "area"),
+        (VOL, "volume"),
+        (SPEED, "velocity"),
+        (dim(1, 0, -2, 0, 0, 0), "acceleration"),
+        (FORCE, "force"),
+        (ENERGY, "energy"),
+        (POWER, "power"),
+        (PRESSURE, "pressure"),
+        (FREQ, "frequency"),
+        (CHARGE, "charge"),
+        (VOLT, "voltage"),
+        (OHM, "resistance"),
+        (FARAD, "capacitance"),
+        (dim(1, 1, -1, 0, 0, 0), "momentum"),
+        (dim(-3, 1, 0, 0, 0, 0), "density"),
+    ];
+    if let Some((_, name)) = NAMED.iter().find(|(nd, _)| nd == d) {
+        return (*name).to_string();
+    }
+    let symbols = ["L", "M", "T", "I", "Θ", "N", "J"];
+    let parts: Vec<_> = d
+        .iter()
+        .zip(symbols)
+        .filter(|(e, _)| **e != 0)
+        .map(|(e, s)| {
+            if *e == 1 {
+                s.to_string()
+            } else {
+                format!("{s}^{e}")
+            }
+        })
+        .collect();
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(name: &str) -> Unit {
+        Unit::of(lookup(name).unwrap())
+    }
+
+    fn r(n: i64, d: i64) -> BigRational {
+        BigRational::new(n.into(), d.into())
+    }
+
+    #[test]
+    fn converts_exactly() {
+        assert_eq!(
+            convert(&r(5, 1), &unit("km"), &unit("m")).unwrap(),
+            r(5000, 1)
+        );
+        assert_eq!(
+            convert(&r(1, 1), &unit("mi"), &unit("ft")).unwrap(),
+            r(5280, 1)
+        );
+        assert_eq!(
+            convert(&r(1, 1), &unit("h"), &unit("s")).unwrap(),
+            r(3600, 1)
+        );
+        assert_eq!(
+            convert(&r(36, 1), &unit("kph"), &unit("mph")).unwrap(),
+            r(31250, 1397)
+        );
+    }
+
+    #[test]
+    fn rejects_incompatible_dimensions() {
+        let err = convert(&r(1, 1), &unit("kg"), &unit("m")).unwrap_err();
+        assert!(err.to_string().contains("mass"));
+    }
+
+    #[test]
+    fn temperature_scales_are_affine() {
+        assert_eq!(
+            convert(&r(100, 1), &unit("degC"), &unit("degF")).unwrap(),
+            r(212, 1)
+        );
+        assert_eq!(
+            convert(&r(32, 1), &unit("degF"), &unit("degC")).unwrap(),
+            r(0, 1)
+        );
+        assert_eq!(
+            convert(&r(0, 1), &unit("degC"), &unit("K")).unwrap(),
+            r(27315, 100)
+        );
+    }
+
+    #[test]
+    fn dimension_arithmetic_and_naming() {
+        let accel = unit("m").div(&unit("s").powi(2));
+        assert_eq!(dim_name(&accel.dim()), "acceleration");
+        assert_eq!(accel.display(false), "m/s^2");
+        let force = unit("kg").mul(&accel);
+        assert_eq!(
+            Unit::named_coherent(&force.dim()).unwrap().display(false),
+            "N"
+        );
+        assert_eq!(Unit::si_base(&force.dim()).display(false), "kg*m/s^2");
+    }
+
+    #[test]
+    fn units_cancel() {
+        let ratio = unit("km").div(&unit("km"));
+        assert!(ratio.is_empty());
+        assert_eq!(ratio.factor(), r(1, 1));
+    }
+
+    #[test]
+    fn lookup_is_case_sensitive() {
+        assert!(lookup("N").is_some());
+        assert!(lookup("n").is_none());
+        assert!(lookup("feet").is_some());
+    }
+}

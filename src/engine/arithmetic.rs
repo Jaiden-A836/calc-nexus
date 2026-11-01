@@ -1,229 +1,611 @@
-//! Exact rational arithmetic as a sequence of single-operation rewrites.
+//! Exact arithmetic as a sequence of single-operation rewrites.
 //!
 //! The expression tree is reduced one operation at a time, leftmost and
 //! innermost first. Tree shape already encodes operator precedence, so the
 //! recorded steps are exactly the operations performed.
+//!
+//! Exact results are kept exact. Irrational atoms (`pi`, `sqrt(2)`) stay
+//! symbolic until nothing else can be reduced; only then are they replaced by
+//! floating-point values, one labelled step at a time.
 
 use num_bigint::BigInt;
+use num_integer::Integer;
 use num_rational::BigRational;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{One, Signed, Zero};
 
+use crate::config::Angle;
 use crate::error::EvalError;
 use crate::expr::{BinOp, Expr};
-use crate::solution::{Op, Step};
+use crate::mode::is_constant;
+use crate::solution::{Answer, Op, Step};
+use crate::units::{self, Unit};
+use crate::value::{ExactPow, Scalar, Value, binary, ratio_to_f64, scalar_binary, try_pow_exact};
 
-/// Largest accepted exponent magnitude.
-const MAX_EXPONENT: i64 = 10_000;
-/// Cap on the size of an exact power result, in bits.
-const MAX_RESULT_BITS: u64 = 1_000_000;
+use super::functions;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Env {
+    pub angle: Angle,
+    pub auto: bool,
+}
 
 #[derive(Debug)]
 pub struct Simplified {
     pub steps: Vec<Step>,
-    pub answer: BigRational,
+    pub answer: Answer,
+    /// The exact symbolic form, when the answer needed approximation.
+    pub exact_form: Option<Expr>,
 }
 
-pub fn simplify(expr: &Expr, auto: bool) -> Result<Simplified, EvalError> {
-    let mut steps = Vec::new();
-    let mut current = expr.clone();
-    loop {
-        if let Expr::Num(answer) = current {
-            return Ok(Simplified { steps, answer });
-        }
-        let (next, op) = reduce(&current, auto)?.expect("non-numeric expression is reducible");
-        steps.push(Step {
-            expr: next.clone(),
-            op,
-        });
-        current = next;
+enum Reduce {
+    /// Already a value.
+    Value,
+    /// Cannot be reduced exactly (irrational constants and results).
+    Stuck,
+    Done(Expr, Box<Op>),
+}
+
+pub fn constant_value(name: &str) -> Option<f64> {
+    match name {
+        "pi" => Some(std::f64::consts::PI),
+        "e" => Some(std::f64::consts::E),
+        _ => None,
     }
 }
 
-fn num(value: BigRational) -> Expr {
-    Expr::Num(value)
+/// Silently turns `3/4` (coprime whole numbers) into the fraction 3/4, so
+/// fraction input is not "evaluated" into a decimal as a first step.
+pub fn fold_fractions(expr: &Expr) -> Expr {
+    let f = |e: &Expr| Box::new(fold_fractions(e));
+    match expr {
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => {
+            let (l, r) = (fold_fractions(lhs), fold_fractions(rhs));
+            if let (Expr::Num(a), Expr::Num(b)) = (&l, &r)
+                && a.is_integer()
+                && b.is_integer()
+                && !b.is_zero()
+                && a.numer().gcd(b.numer()).is_one()
+            {
+                return Expr::Num(a / b);
+            }
+            Expr::binary(BinOp::Div, l, r)
+        }
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: f(lhs),
+            rhs: f(rhs),
+        },
+        Expr::Group(e) => Expr::Group(f(e)),
+        Expr::Neg(e) => Expr::Neg(f(e)),
+        Expr::Percent(e) => Expr::Percent(f(e)),
+        Expr::Factorial(e) => Expr::Factorial(f(e)),
+        Expr::Convert(e, u) => Expr::Convert(f(e), u.clone()),
+        Expr::Call { name, args } => Expr::Call {
+            name: name.clone(),
+            args: args.iter().map(fold_fractions).collect(),
+        },
+        other => other.clone(),
+    }
 }
 
-/// Performs the next operation, or returns `None` if `expr` is already a value.
-fn reduce(expr: &Expr, auto: bool) -> Result<Option<(Expr, Op)>, EvalError> {
-    Ok(match expr {
-        Expr::Num(_) => None,
-        Expr::Ident(name) | Expr::Call { name, .. } => {
-            return Err(EvalError::NotImplemented(name.clone()));
-        }
-        Expr::Group(inner) => match &**inner {
-            Expr::Num(n) => Some((num(n.clone()), Op::Unwrap)),
-            other => {
-                let (next, op) = reduce(other, auto)?.expect("inner is reducible");
-                let next = match next {
-                    Expr::Num(n) => num(n),
-                    other => Expr::Group(Box::new(other)),
-                };
-                Some((next, op))
+pub fn simplify(expr: &Expr, env: &Env) -> Result<Simplified, EvalError> {
+    let mut steps = Vec::new();
+    let mut current = expr.clone();
+    let mut exact_form = None;
+    loop {
+        let (next, op) = match reduce(&current, env)? {
+            Reduce::Value => break,
+            Reduce::Done(next, op) => (next, *op),
+            Reduce::Stuck => {
+                if exact_form.is_none() {
+                    exact_form = Some(current.clone());
+                }
+                approximate_next(&current, env)?.ok_or_else(|| {
+                    EvalError::Unsupported("this expression cannot be evaluated".into())
+                })?
             }
+        };
+        steps.push(Step::expr(next.clone(), op));
+        current = next;
+    }
+    if let Some(value) = current.as_value()
+        && let Some((tidy, op)) = tidy_units(&value)
+    {
+        current = Expr::from_value(&tidy);
+        steps.push(Step::expr(current.clone(), op));
+    }
+    let answer = match (&current, &exact_form) {
+        (Expr::Ratio(a, b), _) => match (&**a, &**b) {
+            (Expr::Num(a), Expr::Num(b)) => Answer::Ratio(a.to_integer(), b.to_integer()),
+            _ => return Err(EvalError::Invalid("malformed ratio".into())),
         },
-        Expr::Neg(inner) => match &**inner {
-            Expr::Num(n) => {
-                let result = -n;
-                Some((
-                    num(result.clone()),
-                    Op::Neg {
-                        value: n.clone(),
-                        result,
-                    },
-                ))
-            }
-            other => {
-                let (next, op) = reduce(other, auto)?.expect("inner is reducible");
-                Some((Expr::Neg(Box::new(next)), op))
-            }
+        (Expr::Approx(f), Some(exact)) => Answer::Symbolic {
+            exact: exact.clone(),
+            approx: *f,
         },
-        Expr::Percent(inner) => match &**inner {
-            Expr::Num(n) => {
-                let result = n / BigRational::from_integer(100.into());
-                Some((
-                    num(result.clone()),
-                    Op::Percent {
-                        value: n.clone(),
-                        result,
-                    },
-                ))
-            }
-            other => {
-                let (next, op) = reduce(other, auto)?.expect("inner is reducible");
-                Some((Expr::Percent(Box::new(next)), op))
-            }
-        },
-        Expr::Binary { op, lhs, rhs } => Some(reduce_binary(*op, lhs, rhs, auto)?),
+        _ => Answer::Value(
+            current
+                .as_value()
+                .ok_or_else(|| EvalError::Invalid("result is not a number".into()))?,
+        ),
+    };
+    Ok(Simplified {
+        steps,
+        answer,
+        exact_form,
     })
 }
 
-fn reduce_binary(op: BinOp, lhs: &Expr, rhs: &Expr, auto: bool) -> Result<(Expr, Op), EvalError> {
-    let Some(a) = lhs.as_num() else {
-        let (next, step) = reduce(lhs, auto)?.expect("lhs is reducible");
-        return Ok((Expr::binary(op, next, rhs.clone()), step));
-    };
+/// Names compound units: `kg*m/s^2` becomes `N`, `N/kg` becomes `m/s^2`.
+fn tidy_units(v: &Value) -> Option<(Value, Op)> {
+    let unit = v.unit.as_ref()?;
+    if unit.terms().len() < 2 || unit.is_offset_scale() {
+        return None;
+    }
+    let derived = |s: &str| ["N", "J", "W", "Pa", "V", "ohm", "C", "F"].contains(&s);
+    let all_coherent = unit.terms().iter().all(|(d, _)| d.factor().is_one());
+    let has_derived = unit.terms().iter().any(|(d, _)| derived(d.symbol()));
+    if !(all_coherent || has_derived) {
+        return None;
+    }
+    let dim = unit.dim();
+    let target = Unit::named_coherent(&dim).unwrap_or_else(|| Unit::si_base(&dim));
+    if target == *unit {
+        return None;
+    }
+    let converted = convert_value(v, &target).ok()?;
+    Some((
+        converted.clone(),
+        Op::Convert {
+            from: v.clone(),
+            to: converted,
+        },
+    ))
+}
 
-    if auto
+pub fn convert_value(v: &Value, to: &Unit) -> Result<Value, EvalError> {
+    let from = v.unit.as_ref().ok_or_else(|| {
+        EvalError::IncompatibleUnits(
+            "only a quantity with units can be converted to another unit".into(),
+        )
+    })?;
+    let scalar = match &v.scalar {
+        Scalar::Exact(x) => Scalar::Exact(units::convert(x, from, to)?),
+        Scalar::Approx(f) => {
+            if from.dim() != to.dim() {
+                return Err(units::incompatible("convert", from, to));
+            }
+            if from.is_offset_scale() || to.is_offset_scale() {
+                return Err(EvalError::Unsupported(
+                    "approximate temperature conversion is not supported".into(),
+                ));
+            }
+            Scalar::Approx(f * ratio_to_f64(&(from.factor() / to.factor())))
+        }
+    };
+    Ok(Value {
+        scalar,
+        unit: Some(to.clone()),
+    })
+}
+
+fn done(expr: Expr, op: impl Into<Box<Op>>) -> Reduce {
+    Reduce::Done(expr, op.into())
+}
+
+fn wrap(expr: Expr, op: Box<Op>, rebuild: impl FnOnce(Expr) -> Expr) -> Reduce {
+    done(rebuild(expr), op)
+}
+
+fn reduce(expr: &Expr, env: &Env) -> Result<Reduce, EvalError> {
+    Ok(match expr {
+        Expr::Num(_) | Expr::Approx(_) | Expr::Qty(..) => Reduce::Value,
+        Expr::Ident(name) if is_constant(name) => Reduce::Stuck,
+        Expr::Ident(name) => return Err(EvalError::UnknownName(name.clone())),
+        Expr::Call { name, args } => reduce_call(name, args, env)?,
+        Expr::Group(inner) => match reduce(inner, env)? {
+            Reduce::Value => done((**inner).clone(), Op::Unwrap),
+            Reduce::Stuck => Reduce::Stuck,
+            Reduce::Done(next, op) => {
+                let next = if next.is_value() {
+                    next
+                } else {
+                    Expr::group(next)
+                };
+                done(next, op)
+            }
+        },
+        Expr::Neg(inner) => match inner.as_value() {
+            Some(v) => {
+                let result = Value {
+                    scalar: v.scalar.neg(),
+                    unit: v.unit.clone(),
+                };
+                done(Expr::from_value(&result), Op::Neg { value: v, result })
+            }
+            None => match reduce(inner, env)? {
+                Reduce::Done(next, op) => wrap(next, op, Expr::negated),
+                other => other,
+            },
+        },
+        Expr::Percent(inner) => match inner.as_value() {
+            Some(v) => {
+                let hundred = Scalar::int(100);
+                let result = Value {
+                    scalar: scalar_binary(BinOp::Div, &v.scalar, &hundred)?,
+                    unit: v.unit.clone(),
+                };
+                done(Expr::from_value(&result), Op::Percent { value: v, result })
+            }
+            None => match reduce(inner, env)? {
+                Reduce::Done(next, op) => wrap(next, op, |e| Expr::Percent(Box::new(e))),
+                other => other,
+            },
+        },
+        Expr::Factorial(inner) => match inner.as_value() {
+            Some(v) => {
+                let Some(x) = v.as_rational() else {
+                    return Err(EvalError::Domain(
+                        "factorial is only defined for whole numbers 0 or greater".into(),
+                    ));
+                };
+                let result = Value::exact(functions::factorial(x)?);
+                done(
+                    Expr::from_value(&result),
+                    Op::Function {
+                        name: "fact".into(),
+                        args: vec![v],
+                        result,
+                        why: None,
+                    },
+                )
+            }
+            None => match reduce(inner, env)? {
+                Reduce::Done(next, op) => wrap(next, op, |e| Expr::Factorial(Box::new(e))),
+                other => other,
+            },
+        },
+        Expr::Convert(inner, unit) => match inner.as_value() {
+            Some(v) => {
+                let to = convert_value(&v, unit)?;
+                done(Expr::from_value(&to), Op::Convert { from: v, to })
+            }
+            None => match reduce(inner, env)? {
+                Reduce::Done(next, op) => {
+                    wrap(next, op, |e| Expr::Convert(Box::new(e), unit.clone()))
+                }
+                other => other,
+            },
+        },
+        Expr::Ratio(a, b) => reduce_ratio(a, b, env)?,
+        Expr::Binary { op, lhs, rhs } => reduce_binary(*op, lhs, rhs, env)?,
+        Expr::Eq(..) => {
+            return Err(EvalError::Unsupported(
+                "an equation cannot be evaluated as a number; use solve".into(),
+            ));
+        }
+        Expr::Vector(_) | Expr::Matrix(_) => {
+            return Err(EvalError::Unsupported(
+                "vectors and matrices are handled by the matrix engine".into(),
+            ));
+        }
+        Expr::Deriv(..) | Expr::Integral(..) => {
+            return Err(EvalError::Unsupported(
+                "calculus expressions are handled by the calculus engine".into(),
+            ));
+        }
+    })
+}
+
+fn reduce_ratio(a: &Expr, b: &Expr, env: &Env) -> Result<Reduce, EvalError> {
+    for (i, part) in [a, b].into_iter().enumerate() {
+        if !part.is_value() {
+            return Ok(match reduce(part, env)? {
+                Reduce::Done(next, op) => {
+                    let (x, y) = if i == 0 {
+                        (next, b.clone())
+                    } else {
+                        (a.clone(), next)
+                    };
+                    done(Expr::Ratio(Box::new(x), Box::new(y)), op)
+                }
+                other => other,
+            });
+        }
+    }
+    let (Some(x), Some(y)) = (a.as_num(), b.as_num()) else {
+        return Err(EvalError::Invalid(
+            "ratios are between plain exact numbers".into(),
+        ));
+    };
+    if x.is_negative() || y.is_negative() || (x.is_zero() && y.is_zero()) || y.is_zero() {
+        return Err(EvalError::Domain(
+            "ratio terms must be non-negative, and the second term cannot be zero".into(),
+        ));
+    }
+    let lcm = x.denom().lcm(y.denom());
+    let (xi, yi) = (
+        x.numer() * (&lcm / x.denom()),
+        y.numer() * (&lcm / y.denom()),
+    );
+    let g: BigInt = xi.gcd(&yi);
+    let (rx, ry) = (&xi / &g, &yi / &g);
+    let factor = BigRational::new(lcm, g);
+    if rx == *x.numer() && ry == *y.numer() && x.is_integer() && y.is_integer() {
+        return Ok(Reduce::Value);
+    }
+    let next = Expr::Ratio(
+        Box::new(Expr::Num(BigRational::from_integer(rx))),
+        Box::new(Expr::Num(BigRational::from_integer(ry))),
+    );
+    Ok(done(
+        next,
+        Op::Ratio {
+            a: x.clone(),
+            b: y.clone(),
+            factor,
+        },
+    ))
+}
+
+fn reduce_call(name: &str, args: &[Expr], env: &Env) -> Result<Reduce, EvalError> {
+    if functions::arity(name).is_none() {
+        return Err(EvalError::NotImplemented(name.to_string()));
+    }
+    let mut stuck = false;
+    for (i, arg) in args.iter().enumerate() {
+        match reduce(arg, env)? {
+            Reduce::Value => {}
+            Reduce::Stuck => stuck = true,
+            Reduce::Done(next, op) => {
+                let mut new_args = args.to_vec();
+                new_args[i] = next;
+                return Ok(done(
+                    Expr::Call {
+                        name: name.to_string(),
+                        args: new_args,
+                    },
+                    op,
+                ));
+            }
+        }
+    }
+    if stuck {
+        // sin(pi/6) and friends: a rational multiple of pi is a rational number of degrees.
+        if let ([arg], Angle::Radians) = (args, env.angle)
+            && let Some(q) = pi_multiple(arg)
+        {
+            let degrees = q.clone() * BigRational::from_integer(180.into());
+            if let Some(r) = functions::trig_exact_degrees(name, &degrees)? {
+                let radians = Value::approx(ratio_to_f64(&q) * std::f64::consts::PI);
+                let result = Value::exact(r);
+                return Ok(done(
+                    Expr::from_value(&result),
+                    Op::Function {
+                        name: name.to_string(),
+                        args: vec![radians],
+                        result,
+                        why: Some("multiple of pi"),
+                    },
+                ));
+            }
+        }
+        return Ok(Reduce::Stuck);
+    }
+    let values: Vec<Value> = args
+        .iter()
+        .map(|a| a.as_value().expect("all arguments are values"))
+        .collect();
+    let any_approx = values.iter().any(|v| !v.is_exact());
+    if any_approx {
+        let result = functions::float_value(name, &values, env.angle)?;
+        return Ok(done(
+            Expr::from_value(&result),
+            Op::Function {
+                name: name.to_string(),
+                args: values,
+                result,
+                why: None,
+            },
+        ));
+    }
+    Ok(match functions::exact(name, &values, env.angle)? {
+        Some((result, why)) => done(
+            Expr::from_value(&result),
+            Op::Function {
+                name: name.to_string(),
+                args: values,
+                result,
+                why,
+            },
+        ),
+        None => Reduce::Stuck,
+    })
+}
+
+/// If `expr` is a rational multiple of pi, returns that multiple.
+pub fn pi_multiple(expr: &Expr) -> Option<BigRational> {
+    match expr {
+        Expr::Ident(n) if n == "pi" => Some(BigRational::one()),
+        Expr::Group(e) => pi_multiple(e),
+        Expr::Neg(e) => pi_multiple(e).map(|q| -q),
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => match (&**lhs, &**rhs) {
+            (Expr::Num(n), r) => pi_multiple(r).map(|q| q * n),
+            (l, Expr::Num(n)) => pi_multiple(l).map(|q| q * n),
+            _ => None,
+        },
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => match &**rhs {
+            Expr::Num(n) if !n.is_zero() => pi_multiple(lhs).map(|q| q / n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn reduce_binary(op: BinOp, lhs: &Expr, rhs: &Expr, env: &Env) -> Result<Reduce, EvalError> {
+    let rebuild = |l: Expr, r: Expr| Expr::binary(op, l, r);
+    let mut stuck = false;
+    match reduce(lhs, env)? {
+        Reduce::Done(next, step) => return Ok(done(rebuild(next, rhs.clone()), step)),
+        Reduce::Stuck => stuck = true,
+        Reduce::Value => {}
+    }
+
+    // Auto: `base +/- p%` means `base +/- (p% of base)`.
+    if env.auto
         && matches!(op, BinOp::Add | BinOp::Sub)
-        && let Expr::Percent(inner) = rhs
-        && let Expr::Num(p) = &**inner
+        && let (Some(base), Expr::Percent(inner)) = (lhs.as_value(), rhs)
+        && let Some(percent) = inner.as_value()
     {
+        let hundred = Scalar::int(100);
+        let fraction = scalar_binary(BinOp::Div, &percent.scalar, &hundred)?;
+        let delta = Value {
+            scalar: scalar_binary(BinOp::Mul, &base.scalar, &fraction)?,
+            unit: base.unit.clone(),
+        };
         let add = op == BinOp::Add;
-        let delta = a * p / BigRational::from_integer(100.into());
-        let result = if add { a + &delta } else { a - &delta };
+        let result = binary(op, &base, &delta)?;
         let step = Op::PercentAdjust {
-            base: a.clone(),
-            percent: p.clone(),
+            base: base.clone(),
+            percent,
             add,
             delta: delta.clone(),
             result,
         };
-        // The percentage becomes its computed amount; the operator remains.
-        return Ok((Expr::binary(op, num(a.clone()), num(delta)), step));
+        return Ok(done(
+            rebuild(Expr::from_value(&base), Expr::from_value(&delta)),
+            step,
+        ));
     }
 
-    let Some(b) = rhs.as_num() else {
-        let (next, step) = reduce(rhs, auto)?.expect("rhs is reducible");
-        return Ok((Expr::binary(op, lhs.clone(), next), step));
-    };
+    match reduce(rhs, env)? {
+        Reduce::Done(next, step) => return Ok(done(rebuild(lhs.clone(), next), step)),
+        Reduce::Stuck => stuck = true,
+        Reduce::Value => {}
+    }
+    if stuck {
+        return Ok(Reduce::Stuck);
+    }
 
-    let (a, b) = (a.clone(), b.clone());
-    let (result, step) = match op {
-        BinOp::Add => {
-            let result = &a + &b;
-            (
-                result.clone(),
-                Op::Add {
-                    lhs: a,
-                    rhs: b,
-                    result,
-                },
-            )
-        }
-        BinOp::Sub => {
-            let result = &a - &b;
-            (
-                result.clone(),
-                Op::Sub {
-                    lhs: a,
-                    rhs: b,
-                    result,
-                },
-            )
-        }
-        BinOp::Mul => {
-            let result = &a * &b;
-            (
-                result.clone(),
-                Op::Mul {
-                    lhs: a,
-                    rhs: b,
-                    result,
-                },
-            )
-        }
-        BinOp::Div => {
-            if b.is_zero() {
-                return Err(EvalError::DivisionByZero);
+    let not_number = || EvalError::Invalid("a ratio cannot be used in arithmetic".into());
+    let a = lhs.as_value().ok_or_else(not_number)?;
+    let b = rhs.as_value().ok_or_else(not_number)?;
+
+    // Compatible but different units: convert the right operand first.
+    if matches!(op, BinOp::Add | BinOp::Sub)
+        && let (Some(ua), Some(ub)) = (&a.unit, &b.unit)
+        && ua != ub
+        && ua.dim() == ub.dim()
+        && !ua.is_offset_scale()
+        && !ub.is_offset_scale()
+    {
+        let to = convert_value(&b, ua)?;
+        return Ok(done(
+            rebuild(lhs.clone(), Expr::from_value(&to)),
+            Op::Convert { from: b, to },
+        ));
+    }
+
+    if op == BinOp::Pow
+        && a.unit.is_none()
+        && let (Scalar::Exact(x), Scalar::Exact(y)) = (&a.scalar, &b.scalar)
+        && matches!(try_pow_exact(x, y)?, ExactPow::Irrational)
+    {
+        return Ok(Reduce::Stuck);
+    }
+
+    let result = binary(op, &a, &b)?;
+    let next = Expr::from_value(&result);
+    Ok(done(
+        next,
+        Op::Binary {
+            op,
+            lhs: a,
+            rhs: b,
+            result,
+        },
+    ))
+}
+
+/// Replaces the leftmost remaining irrational atom with its floating-point value.
+fn approximate_next(expr: &Expr, env: &Env) -> Result<Option<(Expr, Op)>, EvalError> {
+    let atom = |value: f64| {
+        Some((
+            Expr::Approx(value),
+            Op::Approximate {
+                atom: expr.clone(),
+                value,
+            },
+        ))
+    };
+    Ok(match expr {
+        Expr::Ident(name) => constant_value(name).and_then(atom),
+        Expr::Call { name, args } => {
+            for (i, arg) in args.iter().enumerate() {
+                if let Some((next, op)) = approximate_next(arg, env)? {
+                    let mut new_args = args.clone();
+                    new_args[i] = next;
+                    return Ok(Some((
+                        Expr::Call {
+                            name: name.clone(),
+                            args: new_args,
+                        },
+                        op,
+                    )));
+                }
             }
-            let result = &a / &b;
-            (
-                result.clone(),
-                Op::Div {
-                    lhs: a,
-                    rhs: b,
-                    result,
-                },
-            )
+            let values: Option<Vec<Value>> = args.iter().map(Expr::as_value).collect();
+            match values {
+                Some(values) => {
+                    let result = functions::float_value(name, &values, env.angle)?;
+                    return Ok(Some((
+                        Expr::from_value(&result),
+                        Op::Approximate {
+                            atom: expr.clone(),
+                            value: result.scalar.to_f64(),
+                        },
+                    )));
+                }
+                None => None,
+            }
         }
-        BinOp::Pow => {
-            let exponent = integer_exponent(&b)?;
-            let result = power(&a, exponent)?;
-            (
-                result.clone(),
-                Op::Pow {
-                    base: a,
-                    exponent,
-                    result,
-                },
-            )
+        Expr::Binary { op, lhs, rhs } => {
+            if let Some((next, step)) = approximate_next(lhs, env)? {
+                return Ok(Some((Expr::binary(*op, next, (**rhs).clone()), step)));
+            }
+            if let Some((next, step)) = approximate_next(rhs, env)? {
+                return Ok(Some((Expr::binary(*op, (**lhs).clone(), next), step)));
+            }
+            match (op, lhs.as_value(), rhs.as_value()) {
+                (BinOp::Pow, Some(a), Some(b)) => {
+                    let value = crate::value::float_pow(a.scalar.to_f64(), b.scalar.to_f64())?;
+                    atom(value)
+                }
+                _ => None,
+            }
         }
-    };
-    Ok((num(result), step))
-}
-
-fn integer_exponent(exponent: &BigRational) -> Result<i64, EvalError> {
-    if !exponent.is_integer() {
-        return Err(EvalError::FractionalExponent);
-    }
-    match exponent.to_integer().to_i64() {
-        Some(n) if n.abs() <= MAX_EXPONENT => Ok(n),
-        _ => Err(EvalError::ExponentTooLarge(
-            exponent.to_integer().to_string(),
-        )),
-    }
-}
-
-fn power(base: &BigRational, exponent: i64) -> Result<BigRational, EvalError> {
-    if base.is_zero() {
-        return match exponent {
-            0 => Err(EvalError::ZeroToZero),
-            e if e < 0 => Err(EvalError::ZeroToNegative),
-            _ => Ok(BigRational::zero()),
-        };
-    }
-    let k = exponent.unsigned_abs();
-    let bits = base.numer().bits().max(base.denom().bits());
-    if bits.saturating_mul(k) > MAX_RESULT_BITS {
-        return Err(EvalError::ExponentTooLarge(exponent.to_string()));
-    }
-    let k = u32::try_from(k).expect("bounded by MAX_EXPONENT");
-    let numer: BigInt = base.numer().pow(k);
-    let denom: BigInt = base.denom().pow(k);
-    Ok(if exponent < 0 {
-        BigRational::new(denom, numer)
-    } else {
-        BigRational::new(numer, denom)
+        Expr::Group(e) => approximate_next(e, env)?.map(|(n, o)| (Expr::group(n), o)),
+        Expr::Neg(e) => approximate_next(e, env)?.map(|(n, o)| (Expr::negated(n), o)),
+        Expr::Percent(e) => approximate_next(e, env)?.map(|(n, o)| (Expr::Percent(Box::new(n)), o)),
+        Expr::Factorial(e) => {
+            approximate_next(e, env)?.map(|(n, o)| (Expr::Factorial(Box::new(n)), o))
+        }
+        Expr::Convert(e, u) => {
+            approximate_next(e, env)?.map(|(n, o)| (Expr::Convert(Box::new(n), u.clone()), o))
+        }
+        _ => None,
     })
 }
 
@@ -236,42 +618,79 @@ mod tests {
         BigRational::new(n.into(), d.into())
     }
 
+    fn env(auto: bool) -> Env {
+        Env {
+            angle: Angle::Degrees,
+            auto,
+        }
+    }
+
+    fn run_with(input: &str, e: Env) -> Result<Simplified, EvalError> {
+        let expr = parse(
+            input,
+            ParseOptions {
+                shorthand: e.auto,
+                units: true,
+            },
+        )
+        .unwrap();
+        simplify(&expr, &e)
+    }
+
     fn run(input: &str, auto: bool) -> Result<Simplified, EvalError> {
-        let expr = parse(input, ParseOptions { shorthand: auto }).unwrap();
-        simplify(&expr, auto)
+        run_with(input, env(auto))
+    }
+
+    fn exact(input: &str, auto: bool) -> BigRational {
+        match run(input, auto).unwrap().answer {
+            Answer::Value(v) => v.as_rational().expect("exact plain number").clone(),
+            other => panic!("expected an exact number, got {other:?}"),
+        }
+    }
+
+    fn approx(input: &str) -> f64 {
+        match run(input, true).unwrap().answer {
+            Answer::Symbolic { approx, .. } => approx,
+            Answer::Value(v) => v.scalar.to_f64(),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
     fn follows_order_of_operations() {
         let s = run("2 + 3 * 4", false).unwrap();
-        assert_eq!(s.answer, r(14, 1));
         assert_eq!(s.steps.len(), 2);
-        assert!(matches!(s.steps[0].op, Op::Mul { .. }));
-        assert!(matches!(s.steps[1].op, Op::Add { .. }));
+        assert!(matches!(&s.steps[0].op, Op::Binary { op: BinOp::Mul, .. }));
+        assert!(matches!(&s.steps[1].op, Op::Binary { op: BinOp::Add, .. }));
+        assert_eq!(exact("2 + 3 * 4", false), r(14, 1));
     }
 
     #[test]
     fn parentheses_first_and_collapse() {
         let s = run("(2 + 3) * 4", false).unwrap();
-        assert_eq!(s.answer, r(20, 1));
+        assert_eq!(exact("(2 + 3) * 4", false), r(20, 1));
         assert_eq!(
-            s.steps[0].expr,
-            parse("5 * 4", ParseOptions::default()).unwrap()
+            s.steps[0].item,
+            crate::solution::Item::Expr(parse("5 * 4", ParseOptions::default()).unwrap())
         );
     }
 
     #[test]
-    fn fractions_stay_exact() {
-        assert_eq!(run("1/2 + 1/3", false).unwrap().answer, r(5, 6));
-        assert_eq!(run("0.1 + 0.2", false).unwrap().answer, r(3, 10));
+    fn fractions_and_decimals_stay_exact() {
+        assert_eq!(exact("1/2 + 1/3", false), r(5, 6));
+        assert_eq!(exact("3/4 + 2/5", false), r(23, 20));
+        assert_eq!(exact("0.1 + 0.2", false), r(3, 10));
+        assert_eq!(exact("-3.5 * 2", false), r(-7, 1));
     }
 
     #[test]
     fn powers() {
-        assert_eq!(run("2^10", false).unwrap().answer, r(1024, 1));
-        assert_eq!(run("2^-2", false).unwrap().answer, r(1, 4));
-        assert_eq!(run("-3^2", false).unwrap().answer, r(-9, 1));
-        assert_eq!(run("(2/3)^2", false).unwrap().answer, r(4, 9));
+        assert_eq!(exact("2^10", false), r(1024, 1));
+        assert_eq!(exact("2^-2", false), r(1, 4));
+        assert_eq!(exact("-3^2", false), r(-9, 1));
+        assert_eq!(exact("(2/3)^2", false), r(4, 9));
+        assert_eq!(exact("4^0.5", false), r(2, 1));
+        assert_eq!(exact("8^(1/3)", false), r(2, 1));
     }
 
     #[test]
@@ -283,30 +702,120 @@ mod tests {
         );
         assert_eq!(run("0^0", false).unwrap_err(), EvalError::ZeroToZero);
         assert_eq!(run("0^-1", false).unwrap_err(), EvalError::ZeroToNegative);
-        assert_eq!(
-            run("2^0.5", false).unwrap_err(),
-            EvalError::FractionalExponent
-        );
         assert!(matches!(
             run("2^99999", false),
             Err(EvalError::ExponentTooLarge(_))
         ));
-        assert!(run("10^10000 ^ 100", false).is_err());
+        assert!(run("(-4)^0.5", false).is_err());
+        assert!(run("sqrt(-1)", false).is_err());
+        assert!(run("ln(0)", false).is_err());
+        assert!(run("(-1)!", false).is_err());
     }
 
     #[test]
     fn percent_depends_on_auto() {
-        assert_eq!(run("200 + 10%", true).unwrap().answer, r(220, 1));
-        assert_eq!(run("200 - 10%", true).unwrap().answer, r(180, 1));
-        assert_eq!(run("200 + 10%", false).unwrap().answer, r(2001, 10));
-        assert_eq!(run("20% of 50", true).unwrap().answer, r(10, 1));
-        assert_eq!(run("50%", false).unwrap().answer, r(1, 2));
+        assert_eq!(exact("200 + 10%", true), r(220, 1));
+        assert_eq!(exact("200 - 10%", true), r(180, 1));
+        assert_eq!(exact("200 + 10%", false), r(2001, 10));
+        assert_eq!(exact("20% of 50", true), r(10, 1));
+        assert_eq!(exact("15% of 850", true), r(255, 2));
+        assert_eq!(exact("50%", false), r(1, 2));
     }
 
     #[test]
     fn single_value_has_no_steps() {
         let s = run("7", false).unwrap();
         assert!(s.steps.is_empty());
-        assert_eq!(s.answer, r(7, 1));
+    }
+
+    #[test]
+    fn scientific_functions_exact_and_symbolic() {
+        assert_eq!(exact("sqrt(144)", true), r(12, 1));
+        assert_eq!(exact("sin(30)", true), r(1, 2));
+        assert_eq!(exact("log(100)", true), r(2, 1));
+        assert_eq!(exact("5!", true), r(120, 1));
+        assert_eq!(exact("1.5e3 + 500", true), r(2000, 1));
+        let s = run("sqrt(144) + 2 * pi", true).unwrap();
+        let Answer::Symbolic { exact, approx } = s.answer else {
+            panic!("symbolic expected")
+        };
+        assert!((approx - (12.0 + 2.0 * std::f64::consts::PI)).abs() < 1e-12);
+        assert!(exact.names().contains(&"pi"));
+        assert!(
+            s.steps
+                .iter()
+                .any(|st| matches!(st.op, Op::Approximate { .. }))
+        );
+    }
+
+    #[test]
+    fn irrational_results_stay_exact_until_approximated() {
+        let s = run("sqrt(2)", true).unwrap();
+        assert!(matches!(&s.exact_form, Some(Expr::Call { name, .. }) if name == "sqrt"));
+        assert!((approx("sqrt(2)") - 2f64.sqrt()).abs() < 1e-12);
+        assert!((approx("2^0.5") - 2f64.sqrt()).abs() < 1e-12);
+        assert!((approx("ln(10)") - 10f64.ln()).abs() < 1e-12);
+        assert!((approx("sin(1)") - 1f64.to_radians().sin()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn angle_unit_is_applied_consistently() {
+        let radians = Env {
+            angle: Angle::Radians,
+            auto: true,
+        };
+        let value = |input: &str| match run_with(input, radians).unwrap().answer {
+            Answer::Value(v) => v.scalar.to_f64(),
+            Answer::Symbolic { approx, .. } => approx,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!((value("sin(1)") - 1f64.sin()).abs() < 1e-12);
+        assert!((value("cos(0)") - 1.0).abs() < 1e-12);
+        // Exact special values come from recognising multiples of pi.
+        let s = run_with("sin(pi/6)", radians).unwrap();
+        assert!(matches!(s.answer, Answer::Value(v) if v.as_rational() == Some(&r(1, 2))));
+        let s = run_with("cos(pi)", radians).unwrap();
+        assert!(matches!(s.answer, Answer::Value(v) if v.as_rational() == Some(&r(-1, 1))));
+        assert!((value("asin(1)") - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ratios_reduce_to_lowest_terms() {
+        let s = run("12:8", true).unwrap();
+        assert!(matches!(&s.answer, Answer::Ratio(a, b) if *a == 3.into() && *b == 2.into()));
+        let s = run("0.5:2", true).unwrap();
+        assert!(matches!(&s.answer, Answer::Ratio(a, b) if *a == 1.into() && *b == 4.into()));
+        assert!(run("3:0", true).is_err());
+        assert!(run("(3:4) + 1", true).is_err());
+    }
+
+    #[test]
+    fn units_convert_and_combine() {
+        let q = |input: &str| match run(input, true).unwrap().answer {
+            Answer::Value(v) => (
+                v.scalar.exact().cloned().unwrap(),
+                v.unit.unwrap().display(false),
+            ),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(q("5 km to m"), (r(5000, 1), "m".into()));
+        assert_eq!(q("5 km + 300 m"), (r(53, 10), "km".into()));
+        assert_eq!(q("10 m / 2 s"), (r(5, 1), "m/s".into()));
+        assert_eq!(q("5 kg * 2 m/s^2"), (r(10, 1), "N".into()));
+        assert_eq!(q("10 N / 5 kg"), (r(2, 1), "m/s^2".into()));
+        assert_eq!(q("100 degC to degF"), (r(212, 1), "degF".into()));
+        assert_eq!(q("60 mph to kph").1, "kph");
+        assert!(matches!(
+            run("5 m + 3 s", true),
+            Err(EvalError::IncompatibleUnits(_))
+        ));
+        assert!(matches!(
+            run("5 kg to m", true),
+            Err(EvalError::IncompatibleUnits(_))
+        ));
+        assert!(matches!(
+            run("5 m + 3", true),
+            Err(EvalError::IncompatibleUnits(_))
+        ));
     }
 }

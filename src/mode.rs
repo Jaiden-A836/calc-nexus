@@ -56,18 +56,75 @@ impl FromStr for Mode {
     }
 }
 
+/// Mathematical constants available as bare names.
+pub fn is_constant(name: &str) -> bool {
+    matches!(name, "pi" | "e")
+}
+
+const SCIENTIFIC_FUNCTIONS: &[&str] = &[
+    "sqrt", "cbrt", "root", "abs", "exp", "ln", "log", "log2", "log10", "sin", "cos", "tan",
+    "asin", "acos", "atan", "sinh", "cosh", "tanh", "fact", "floor", "ceil", "round", "min", "max",
+    "rad", "deg", "pi", "e",
+];
+
+/// Commands that are worked out by a Solver engine rather than the arithmetic reducer.
+pub const SOLVER_COMMANDS: &[&str] = &[
+    "solve",
+    "system",
+    "expand",
+    "factor",
+    "simplify",
+    "diff",
+    "integrate",
+    "limit",
+    "det",
+    "inv",
+    "transpose",
+    "rref",
+    "ref",
+    "rank",
+    "trace",
+    "linsolve",
+    "identity",
+    "dot",
+    "cross",
+    "mag",
+    "norm",
+    "angle",
+    "proj",
+    "unit",
+    "mean",
+    "median",
+    "mode",
+    "var",
+    "varp",
+    "stdev",
+    "stdevp",
+    "sum",
+    "range",
+    "convert",
+    "dim",
+    "physics",
+    "formula",
+    "formulas",
+];
+
+/// True for names that are called like functions (`sin(x)`, `solve(...)`).
+pub fn is_function_name(name: &str) -> bool {
+    (SCIENTIFIC_FUNCTIONS.contains(&name) && !is_constant(name))
+        || SOLVER_COMMANDS.contains(&name)
+        || crate::engine::formulas::find(name).is_some()
+}
+
 /// The lowest mode in which a named function, constant or command is offered.
 /// Returns `None` for names Calc-Nexus does not know at all.
 pub fn required_mode(name: &str) -> Option<Mode> {
-    match name {
-        "sqrt" | "cbrt" | "root" | "abs" | "exp" | "ln" | "log" | "log2" | "log10" | "sin"
-        | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "fact" | "pi"
-        | "e" | "deg" | "rad" => Some(Mode::Scientific),
-        "solve" | "expand" | "factor" | "simplify" | "diff" | "integrate" | "det" | "inv"
-        | "transpose" | "dot" | "cross" | "mean" | "median" | "stdev" | "convert" => {
-            Some(Mode::Solver)
-        }
-        _ => None,
+    if SCIENTIFIC_FUNCTIONS.contains(&name) {
+        Some(Mode::Scientific)
+    } else if SOLVER_COMMANDS.contains(&name) || crate::engine::formulas::find(name).is_some() {
+        Some(Mode::Solver)
+    } else {
+        None
     }
 }
 

@@ -20,6 +20,7 @@ fn main() -> ExitCode {
         }),
         None => Settings::default(),
     };
+    let stored = settings.clone();
     if let Some(mode) = cli.mode {
         settings.mode = mode;
     }
@@ -63,7 +64,9 @@ fn main() -> ExitCode {
         .as_deref()
         .map(config::load_history)
         .unwrap_or_default();
-    let mut session = Session::new(settings, config_path, caps).with_history(entries);
+    let mut session = Session::new(settings, config_path, caps)
+        .with_stored(stored)
+        .with_history(entries);
     match repl::run(&mut session, history.as_deref(), color) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

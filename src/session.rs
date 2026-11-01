@@ -26,6 +26,9 @@ pub enum Reply {
 
 pub struct Session {
     settings: Settings,
+    /// What is written to the config file: the saved settings plus changes made in this
+    /// session, without one-run command-line overrides such as `--ascii`.
+    stored: Settings,
     config_path: Option<PathBuf>,
     caps: Capabilities,
     history: Vec<String>,
@@ -36,12 +39,26 @@ impl Session {
     /// `config_path` of `None` disables persistence of setting changes.
     pub fn new(settings: Settings, config_path: Option<PathBuf>, caps: Capabilities) -> Self {
         Self {
+            stored: settings.clone(),
             settings,
             config_path,
             caps,
             history: Vec::new(),
             vars: Variables::new(),
         }
+    }
+
+    /// Sets the settings that are saved to the config file, when they differ from the
+    /// active ones because of command-line overrides.
+    pub fn with_stored(mut self, stored: Settings) -> Self {
+        self.stored = stored;
+        self
+    }
+
+    /// Applies a setting change to the active and the saved settings.
+    fn update(&mut self, change: impl Fn(&mut Settings)) {
+        change(&mut self.settings);
+        change(&mut self.stored);
     }
 
     /// Seeds the calculation history (for example from the previous session).
@@ -156,31 +173,31 @@ impl Session {
                 Reply::Output(r.notice(&format!("Color: {:?}", self.settings.color).to_lowercase()))
             }
             Command::Mode(Some(mode)) => {
-                self.settings.mode = mode;
+                self.update(|s| s.mode = mode);
                 self.changed(format!("Mode set to {mode}."))
             }
             Command::Auto(Some(on)) => {
-                self.settings.auto = on;
+                self.update(|s| s.auto = on);
                 self.changed(format!("Auto {}.", if on { "ON" } else { "OFF" }))
             }
             Command::Precision(Some(n)) => {
-                self.settings.precision = n;
+                self.update(|s| s.precision = n);
                 self.changed(format!("Precision set to {n} decimal places."))
             }
             Command::Angle(Some(angle)) => {
-                self.settings.angle = angle;
+                self.update(|s| s.angle = angle);
                 self.changed(format!("Angles are now in {}.", angle.name()))
             }
             Command::Format(Some(notation)) => {
-                self.settings.notation = notation;
+                self.update(|s| s.notation = notation);
                 self.changed(format!("Format set to {}.", notation.name()))
             }
             Command::Steps(Some(on)) => {
-                self.settings.steps = on;
+                self.update(|s| s.steps = on);
                 self.changed(format!("Steps {}.", if on { "ON" } else { "OFF" }))
             }
             Command::Color(Some(choice)) => {
-                self.settings.color = choice;
+                self.update(|s| s.color = choice);
                 self.caps = Capabilities::detect(&self.settings);
                 self.changed(format!(
                     "Color set to {}.",
@@ -265,7 +282,7 @@ impl Session {
         let r = self.renderer();
         let mut out = r.notice(&message);
         if let Some(path) = &self.config_path
-            && let Err(e) = self.settings.save(path)
+            && let Err(e) = self.stored.save(path)
         {
             out.push('\n');
             out.push_str(&r.error_line(&format!("could not save settings: {e}")));

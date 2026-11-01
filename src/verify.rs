@@ -76,10 +76,13 @@ pub fn verify(input: &Expr, steps: &[Step], answer: &Answer, env: &Env) -> Verif
     } else {
         "operations"
     };
+    let has_units = input.any(|e| matches!(e, Expr::Qty(..) | Expr::Convert(..)));
     let cross = if cross_check.is_some() {
         "independent floating-point evaluation agrees"
-    } else {
+    } else if has_units {
         "units and dimensions checked per operation"
+    } else {
+        "no floating-point cross-check (value out of range)"
     };
     let detail = format!("{total} {plural} re-checked; {cross}");
     if approximated {

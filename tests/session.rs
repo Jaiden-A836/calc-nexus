@@ -167,3 +167,27 @@ fn clear_and_help_commands() {
         assert!(help.contains(cmd), "help should mention {cmd}");
     }
 }
+
+#[test]
+fn one_run_overrides_are_not_saved_to_the_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let saved = Settings::default();
+    let overridden = Settings {
+        unicode: calc_nexus::config::Detect::Never,
+        precision: 3,
+        ..saved.clone()
+    };
+    let mut s =
+        Session::new(overridden, Some(path.clone()), Capabilities::PLAIN).with_stored(saved);
+    s.handle("/mode scientific");
+    let written = Settings::load(&path).unwrap();
+    assert_eq!(written.mode.name(), "Scientific");
+    assert_eq!(
+        written.precision, 10,
+        "the --precision override must not be written"
+    );
+    assert_eq!(written.unicode, calc_nexus::config::Detect::Auto);
+    // The active session still uses the override.
+    assert_eq!(s.settings().precision, 3);
+}

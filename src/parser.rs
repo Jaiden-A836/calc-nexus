@@ -45,6 +45,7 @@ pub fn parse(input: &str, options: ParseOptions) -> Result<Expr, ParseError> {
     if tokens.is_empty() {
         return Err(ParseError::new("empty expression", 0));
     }
+    check_size(&tokens)?;
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -82,6 +83,41 @@ pub fn parse(input: &str, options: ParseOptions) -> Result<Expr, ParseError> {
             args: statements,
         }
     })
+}
+
+/// Longest input, in tokens, and deepest bracket or prefix-sign nesting that is accepted.
+/// Evaluation and printing recurse over the expression tree; these bounds keep that
+/// recursion far below the stack size, so hostile input is an error rather than a crash.
+const MAX_TOKENS: usize = 4000;
+const MAX_NESTING: usize = 100;
+
+fn check_size(tokens: &[Spanned]) -> Result<(), ParseError> {
+    if let Some(extra) = tokens.get(MAX_TOKENS) {
+        return Err(ParseError::new(
+            format!("the expression is too long (more than {MAX_TOKENS} symbols)"),
+            extra.offset,
+        ));
+    }
+    let (mut depth, mut signs) = (0usize, 0usize);
+    for t in tokens {
+        match t.token {
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        signs = if matches!(t.token, Token::Minus | Token::Plus) {
+            signs + 1
+        } else {
+            0
+        };
+        if depth > MAX_NESTING || signs > MAX_NESTING {
+            return Err(ParseError::new(
+                format!("the expression is nested too deeply (more than {MAX_NESTING} levels)"),
+                t.offset,
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct Parser {

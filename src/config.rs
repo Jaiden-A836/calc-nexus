@@ -155,8 +155,25 @@ impl Settings {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(io_err)?;
         }
-        let text = toml::to_string_pretty(self).expect("settings serialize to TOML");
-        fs::write(path, text).map_err(io_err)
+        let text = toml::to_string_pretty(self)
+            .map_err(|e| io_err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())))?;
+        // Keep a file that would not load, so saving never destroys the user's edits.
+        if let Ok(existing) = fs::read_to_string(path)
+            && toml::from_str::<Settings>(&existing).is_err()
+        {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".invalid");
+            let _ = fs::copy(path, backup);
+        }
+        // Write beside the file and rename, so an interruption cannot leave half a config.
+        let mut temp = path.as_os_str().to_owned();
+        temp.push(".tmp");
+        let temp = PathBuf::from(temp);
+        fs::write(&temp, text).map_err(io_err)?;
+        fs::rename(&temp, path).map_err(|source| {
+            let _ = fs::remove_file(&temp);
+            io_err(source)
+        })
     }
 }
 
@@ -216,6 +233,28 @@ mod tests {
         let partial = Settings::load(&path).unwrap();
         assert_eq!(partial.mode, Mode::Scientific);
         assert!(partial.auto);
+    }
+
+    #[test]
+    fn saving_keeps_a_copy_of_a_config_that_would_not_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "mode = \"bogus\"\n").unwrap();
+        Settings::default().save(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config.toml.invalid")).unwrap(),
+            "mode = \"bogus\"\n"
+        );
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        assert!(!dir.path().join("config.toml.tmp").exists());
+    }
+
+    #[test]
+    fn precision_in_the_file_is_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "precision = 9999\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().precision, MAX_PRECISION);
     }
 
     #[test]

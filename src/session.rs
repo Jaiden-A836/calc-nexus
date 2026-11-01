@@ -154,7 +154,16 @@ impl Session {
 
     fn calculate(&mut self, line: &str) -> Reply {
         let r = self.renderer();
-        match solve_full(line, self.context()) {
+        // A bug in an engine must cost one calculation, not the whole session.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            solve_full(line, self.context())
+        }))
+        .unwrap_or_else(|_| {
+            Err(CalcError::Eval(crate::error::EvalError::Invalid(
+                "internal error while calculating this input (the session is unaffected)".into(),
+            )))
+        });
+        match result {
             Ok(outcome) => {
                 if let Some((name, value)) = outcome.assignment {
                     self.vars.insert(name, value);

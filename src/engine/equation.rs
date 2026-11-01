@@ -771,7 +771,7 @@ fn quadratic_from_zero_form(
             ));
             roots.push(negate_root(&root));
             roots.push(root);
-            roots.sort_by(|a, b| a.to_f64().partial_cmp(&b.to_f64()).expect("finite"));
+            roots.sort_by(|a, b| a.to_f64().total_cmp(&b.to_f64()));
             roots.dedup();
         }
     } else {
@@ -847,7 +847,7 @@ fn quadratic_from_zero_form(
                     )?;
                     roots.push(Root::Rational(v));
                 }
-                roots.sort_by(|a, b| a.to_f64().partial_cmp(&b.to_f64()).expect("finite"));
+                roots.sort_by(|a, b| a.to_f64().total_cmp(&b.to_f64()));
             } else {
                 if !k.is_one() {
                     steps.push(Step::note(
@@ -1027,7 +1027,7 @@ fn solve_polynomial(
             }
         }
     }
-    roots.sort_by(|a, b| a.to_f64().partial_cmp(&b.to_f64()).expect("finite"));
+    roots.sort_by(|a, b| a.to_f64().total_cmp(&b.to_f64()));
     roots.dedup_by(|a, b| a == b);
     if !factored.complete {
         notices.push("A higher-degree factor may factor further over the rationals; only rational roots, quadratics and numerical roots were searched.".into());

@@ -191,3 +191,34 @@ fn one_run_overrides_are_not_saved_to_the_config() {
     // The active session still uses the override.
     assert_eq!(s.settings().precision, 3);
 }
+
+// ----- Stage 4 audit: robustness ---------------------------------------------------
+
+#[test]
+fn absurdly_deep_or_long_input_is_an_error_not_a_crash() {
+    let mut s = session();
+    let deep = format!("{}1{}", "(".repeat(5000), ")".repeat(5000));
+    assert!(matches!(s.handle(&deep), Reply::Error(t) if t.contains("nested too deeply")));
+    let signs = format!("{}1", "-".repeat(5000));
+    assert!(matches!(s.handle(&signs), Reply::Error(t) if t.contains("nested too deeply")));
+    let long = format!("{}1", "1+".repeat(5000));
+    assert!(matches!(s.handle(&long), Reply::Error(t) if t.contains("too long")));
+    // The session still works afterwards.
+    assert!(output(s.handle("1+1")).contains("Answer   2"));
+}
+
+#[test]
+fn deep_but_allowed_input_still_evaluates() {
+    let mut s = session();
+    let nested = format!("{}1{}", "(".repeat(90), ")".repeat(90));
+    assert!(output(s.handle(&nested)).contains("Answer   1"));
+}
+
+#[test]
+fn errors_never_enter_history() {
+    let mut s = session();
+    s.handle("1/0");
+    s.handle("2+");
+    s.handle("2+2");
+    assert_eq!(s.history(), ["2+2"]);
+}

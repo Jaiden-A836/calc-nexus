@@ -150,6 +150,7 @@ pub fn run(
     }
 
     println!("{}", session.banner());
+    let mut outcome = Ok(());
     loop {
         if let Some(helper) = editor.helper_mut() {
             helper.color = session.capabilities().color;
@@ -175,7 +176,10 @@ pub fn run(
                 println!("{}\n", session.renderer().notice("Goodbye."));
                 break;
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                outcome = Err(e);
+                break;
+            }
         }
     }
 
@@ -183,7 +187,9 @@ pub fn run(
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = editor.save_history(path);
+        if let Err(e) = editor.save_history(path) {
+            eprintln!("warning: could not save history to {}: {e}", path.display());
+        }
     }
-    Ok(())
+    outcome
 }

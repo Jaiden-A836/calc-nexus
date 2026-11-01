@@ -8,7 +8,29 @@ use calc_nexus::repl;
 use calc_nexus::session::{Reply, Session};
 use calc_nexus::terminal::Capabilities;
 
+/// Stack for the calculator thread. Exact arithmetic and step printing recurse over the
+/// expression tree, so the default main-thread stack is too small for deep (but allowed) input.
+const STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(|info| {
+        let place = info
+            .location()
+            .map_or(String::new(), |l| format!(" at {l}"));
+        eprintln!("internal error{place}: this is a bug in calc-nexus");
+    }));
+    match std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(run)
+        .map(|handle| handle.join())
+    {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(_) => run(),
+    }
+}
+
+fn run() -> ExitCode {
     let cli = Cli::parse();
     let config_path = cli.config.clone().or_else(config::default_path);
 

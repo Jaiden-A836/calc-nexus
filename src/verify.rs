@@ -82,7 +82,7 @@ pub fn verify(input: &Expr, steps: &[Step], answer: &Answer, env: &Env) -> Verif
     } else if has_units {
         "units and dimensions checked per operation"
     } else {
-        "no floating-point cross-check (value out of range)"
+        "no floating-point cross-check applies"
     };
     let detail = format!("{total} {plural} re-checked; {cross}");
     if approximated {

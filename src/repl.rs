@@ -18,8 +18,6 @@ use crate::session::{Reply, Session};
 use crate::terminal::ColorLevel;
 use crate::theme::{Role, paint};
 
-const PROMPT: &str = "calc> ";
-
 struct NexusHelper {
     hinter: HistoryHinter,
     color: ColorLevel,
@@ -104,7 +102,29 @@ impl Highlighter for NexusHelper {
         prompt: &'p str,
         _default: bool,
     ) -> Cow<'b, str> {
-        Cow::Owned(paint(self.color, Role::Accent, prompt))
+        // `calc [solver, rad]> `: the name and arrow in orange, the mode brackets in steel.
+        let color = self.color;
+        let Some((head, rest)) = prompt.split_once('[') else {
+            return Cow::Owned(paint(color, Role::Accent, prompt));
+        };
+        let Some((inside, tail)) = rest.split_once(']') else {
+            return Cow::Owned(paint(color, Role::Accent, prompt));
+        };
+        let (mode, extra) = inside.split_once(',').map_or((inside, ""), |(m, e)| (m, e));
+        let extra = if extra.is_empty() {
+            String::new()
+        } else {
+            paint(color, Role::Muted, &format!(",{extra}"))
+        };
+        Cow::Owned(format!(
+            "{}{}{}{}{}{}",
+            paint(color, Role::Accent, head),
+            paint(color, Role::Muted, "["),
+            paint(color, Role::Accent, mode),
+            extra,
+            paint(color, Role::Muted, "]"),
+            paint(color, Role::Accent, tail)
+        ))
     }
 
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
@@ -134,7 +154,7 @@ pub fn run(
         if let Some(helper) = editor.helper_mut() {
             helper.color = session.capabilities().color;
         }
-        match editor.readline(PROMPT) {
+        match editor.readline(&session.prompt()) {
             Ok(line) => {
                 if !line.trim().is_empty() {
                     let _ = editor.add_history_entry(line.as_str());
@@ -144,11 +164,17 @@ pub fn run(
                     Reply::Output(text) => println!("{text}\n"),
                     Reply::Error(text) => println!("{text}\n"),
                     Reply::Clear => editor.clear_screen()?,
-                    Reply::Quit => break,
+                    Reply::Quit => {
+                        println!("{}\n", session.renderer().notice("Goodbye."));
+                        break;
+                    }
                 }
             }
             Err(ReadlineError::Interrupted) => continue,
-            Err(ReadlineError::Eof) => break,
+            Err(ReadlineError::Eof) => {
+                println!("{}\n", session.renderer().notice("Goodbye."));
+                break;
+            }
             Err(e) => return Err(e),
         }
     }

@@ -1094,6 +1094,7 @@ pub fn describe(f: &'static Formula) -> Solution {
         ))]),
         verification: Verification::Unverified("this is a description, not a calculation".into()),
         notices: Vec::new(),
+        evidence: Vec::new(),
     }
 }
 

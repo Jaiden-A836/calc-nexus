@@ -41,6 +41,7 @@ pub fn steps_solution(
         answer,
         verification,
         notices: Vec::new(),
+        evidence: Vec::new(),
     }
 }
 

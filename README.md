@@ -5,27 +5,47 @@ arithmetic. Every calculation shows clear, line-by-line working and a distinct
 answer, and every result is checked by an independent method.
 
 ```text
-calc> 2(x + 3) = 14
-Problem   Solve for x
-          2(x + 3) = 14
+  CALC-NEXUS  v0.1.0
+  ──────────────────────────────────────
+  Mode       Simple
+  Auto       ON
+  Precision  10 decimal places
+  Angle      degrees
 
-Step 1    Divide both sides by 2
-          x + 3 = 14 / 2
+  Enter an expression, or /help for commands and examples.
 
-Step 2    Right side: 14 / 2 = 7
-          x + 3 = 7
+calc [simple]> /mode solver
+  Mode: Solver - algebra, matrices, calculus, physics, units
 
-Step 3    Subtract 3 from both sides
-          x + 3 - 3 = 7 - 3
+calc [solver, deg]> 2(x + 3) = 14
 
-Step 4    Left side: Combine the numbers: 3 - 3 = 0
-          x = 7 - 3
+  Solve for x
 
-Step 5    Right side: 7 - 3 = 4
-          x = 4
-──────────────────────────────────────
-Answer    x = 4
-Check     ✓ verified (substituting each solution into the original equation gives left side = right side exactly (1 checked))
+  2(x + 3) = 14
+
+  Step 1   Divide both sides by 2
+           x + 3 = 14 ÷ 2
+
+  Step 2   Right side: 14 ÷ 2 = 7
+           x + 3 = 7
+
+  Step 3   Subtract 3 from both sides
+           x + 3 − 3 = 7 − 3
+
+  Step 4   Left side: Combine the numbers: 3 − 3 = 0
+           x = 7 − 3
+
+  Step 5   Right side: 7 − 3 = 4
+           x = 4
+
+  ──────────────────────────────────────
+  ANSWER
+  x = 4
+
+  Verification
+  ✓ verified - substituting each solution into the original equation gives left side = right side exactly (1 checked)
+  2(4 + 3) = 14
+  14 = 14 ✓
 ```
 
 ## Features
@@ -59,6 +79,14 @@ Check     ✓ verified (substituting each solution into the original equation gi
 | Statistics | `mean`, `median`, `mode`, `var`, `varp`, `stdev`, `stdevp`, `sum`, `range` |
 | Units | `5 km to m`, `100 degC to degF`, `convert(60 mph, kph)`, `dim(5 km / 2 h)`; `/units` lists them |
 
+## The interface
+
+* The prompt always shows the mode, and anything unusual: `calc [scientific, auto off, rad, 4 dp]>`. Angle appears from Scientific mode up, Auto only when off, precision only when changed. `/settings` shows everything.
+* Arithmetic is compact (`= expression   note`, then `Answer`); Solver results use numbered steps, a rule, an `ANSWER` heading, and a `Verification` block. The mathematics is warm light, descriptions are steel, errors rust red, and the orange accent marks the prompt, mode and answer heading.
+* Output is plain text in normal scrollback: select and copy freely. It adapts to the window width on every result (descriptions wrap; expressions and matrices are never broken), degrades to 256/16/no color and to ASCII when the terminal needs it (`--ascii`, `--no-color`, `NO_COLOR`), and works piped.
+* `Tab` completes commands, their arguments, and function, command and formula names. `Up`/`Down` walk the history; the grey hint completes with `Right`. A mistyped command suggests the nearest one, and a syntax error shows the position and examples for the current mode.
+* `/help` is an overview; `/help <topic>` covers `modes`, `simple`, `scientific`, `solver`, `units`, `auto`, `settings`, `history` and `limits`.
+
 ## Install and run
 
 Requires a recent stable Rust toolchain (edition 2024; developed with 1.98).
@@ -86,7 +114,8 @@ Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`, `--a
 | `/history [n\|clear]` | List calculations; re-run entry `n` |
 | `/vars` | List stored vectors and matrices |
 | `/units`, `/formulas` | List supported units and formulas |
-| `/clear`, `/help`, `/exit` | Clear the screen, help, quit |
+| `/help [topic]` | Help overview or a topic |
+| `/clear`, `/exit` | Clear the screen, quit (`Ctrl-D` also quits) |
 
 Settings are saved to `config.toml` in the platform config directory (override with `--config` or `CALC_NEXUS_CONFIG`). Calculation history is saved to `history.txt` beside it (inputs only).
 
@@ -98,6 +127,7 @@ Calc-Nexus covers a defined subset of each area and says so when input is outsid
 - Algebra works with rational coefficients. Equations have one unknown (several equations are solved as a linear system). Factoring finds common factors and rational roots, so a quartic such as `x^4 + 4` is reported as not fully factored. No inequalities.
 - Matrices have exact rational entries (no symbolic entries); no eigenvalues or decompositions.
 - Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals are not supported. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).
+- Very wide matrices and long expressions are not wrapped, so they can scroll horizontally on a narrow terminal.
 - Units come from a fixed table. `degC`/`degF` support direct conversion only.
 - Physics and geometry use a fixed formula table; statistics are descriptive only.
 

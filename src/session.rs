@@ -82,7 +82,33 @@ impl Session {
     }
 
     pub fn renderer(&self) -> Renderer {
-        Renderer::new(self.caps, self.settings.precision).with_notation(self.settings.notation)
+        Renderer::new(self.caps, self.settings.precision)
+            .with_notation(self.settings.notation)
+            .with_width(crate::terminal::width())
+    }
+
+    /// The text of the input prompt: the mode, plus whatever differs from the usual
+    /// (Auto off, radians, a non-default precision).
+    pub fn prompt(&self) -> String {
+        let s = &self.settings;
+        let mut parts = vec![s.mode.name().to_lowercase()];
+        if !s.auto {
+            parts.push("auto off".into());
+        }
+        if s.mode >= crate::mode::Mode::Scientific {
+            parts.push(
+                if s.angle == crate::config::Angle::Radians {
+                    "rad"
+                } else {
+                    "deg"
+                }
+                .into(),
+            );
+        }
+        if s.precision != Settings::default().precision {
+            parts.push(format!("{} dp", s.precision));
+        }
+        format!("calc [{}]> ", parts.join(", "))
     }
 
     pub fn banner(&self) -> String {
@@ -137,7 +163,8 @@ impl Session {
             }
             Err(error) => {
                 let suggestion = self.settings.auto.then(|| suggest_mode(&error)).flatten();
-                let mut text = r.calc_error(line, &error, suggestion);
+                let examples = Renderer::examples(self.settings.mode);
+                let mut text = r.calc_error_with(line, &error, suggestion, Some(examples));
                 if !self.settings.auto
                     && let Some(hint) = explain_when_off(line, &error)
                 {
@@ -155,7 +182,10 @@ impl Session {
         match command {
             Command::Quit => Reply::Quit,
             Command::Clear => Reply::Clear,
-            Command::Help => Reply::Output(r.help()),
+            Command::Help(topic) => match r.help(topic.as_deref()) {
+                Ok(text) => Reply::Output(text),
+                Err(message) => Reply::Error(r.error_line(&message)),
+            },
             Command::Settings => Reply::Output(r.settings_block(&self.settings, true)),
             Command::Mode(None) => Reply::Output(r.modes_list(self.settings.mode)),
             Command::Auto(None) | Command::Precision(None) => show(&self.settings),
@@ -174,7 +204,7 @@ impl Session {
             }
             Command::Mode(Some(mode)) => {
                 self.update(|s| s.mode = mode);
-                self.changed(format!("Mode set to {mode}."))
+                self.changed(format!("Mode: {mode} - {}", mode.description()))
             }
             Command::Auto(Some(on)) => {
                 self.update(|s| s.auto = on);

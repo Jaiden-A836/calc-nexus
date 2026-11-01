@@ -204,6 +204,7 @@ pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
         answer: simplified.answer,
         verification,
         notices: Vec::new(),
+        evidence: Vec::new(),
     })
 }
 

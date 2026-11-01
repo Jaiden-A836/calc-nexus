@@ -158,6 +158,8 @@ pub struct Solution {
     pub verification: Verification,
     /// Extra remarks shown after the answer.
     pub notices: Vec<String>,
+    /// Worked substitution lines shown under the verification (`[ok]` becomes a check mark).
+    pub evidence: Vec<String>,
 }
 
 impl Solution {

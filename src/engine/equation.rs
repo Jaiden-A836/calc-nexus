@@ -404,7 +404,38 @@ pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings)
         st.fractions,
     );
     solution.notices = notices;
+    solution.evidence = evidence_lines(&check_l, &check_r, &var, &roots, st.fractions);
     Ok(solution)
+}
+
+/// Substitution of each exact root into the equation, written out for the verification.
+fn evidence_lines(l: &Expr, r: &Expr, var: &str, roots: &[Root], fractions: bool) -> Vec<String> {
+    let (Some(pl), Some(pr)) = (Poly::from_expr(l), Poly::from_expr(r)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for root in roots {
+        let Root::Rational(x) = root else { continue };
+        let values = BTreeMap::from([(var.to_string(), x.clone())]);
+        let (Some(lv), Some(rv)) = (pl.eval(&values), pr.eval(&values)) else {
+            continue;
+        };
+        let with = Expr::Num(x.clone());
+        if roots.len() > 1 {
+            out.push(format!("{var} = {}", rational_text(x, fractions)));
+        }
+        out.push(format!(
+            "{} = {}",
+            expr_text(&l.substitute(var, &with), fractions),
+            expr_text(&r.substitute(var, &with), fractions)
+        ));
+        out.push(format!(
+            "{} = {} [ok]",
+            rational_text(&lv, fractions),
+            rational_text(&rv, fractions)
+        ));
+    }
+    out
 }
 
 fn coefficient_of(e: &Expr, var: &str, k: u32) -> BigRational {

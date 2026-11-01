@@ -12,7 +12,8 @@ pub enum HistoryArg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Help,
+    /// `/help [topic]`
+    Help(Option<String>),
     Quit,
     Clear,
     Settings,
@@ -57,6 +58,37 @@ fn on_off(command: &str, arg: &str) -> Result<bool, String> {
     }
 }
 
+/// The command name nearest to a mistyped one, if any is close enough to suggest.
+fn closest_command(typed: &str) -> Option<&'static str> {
+    fn distance(a: &str, b: &str) -> usize {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let mut row = vec![i + 1];
+            for (j, cb) in b.iter().enumerate() {
+                row.push(
+                    (prev[j] + usize::from(ca != cb))
+                        .min(prev[j + 1] + 1)
+                        .min(row[j] + 1),
+                );
+            }
+            prev = row;
+        }
+        prev[b.len()]
+    }
+    COMMAND_NAMES
+        .iter()
+        .copied()
+        .find(|c| c.starts_with(typed) && typed.len() >= 2)
+        .or_else(|| {
+            COMMAND_NAMES
+                .iter()
+                .copied()
+                .filter(|c| distance(c, typed) <= 2)
+                .min_by_key(|c| distance(c, typed))
+        })
+}
+
 /// Parses a line beginning with `/`. Errors are user-facing messages.
 pub fn parse_command(line: &str) -> Result<Command, String> {
     let body = line.trim().trim_start_matches('/');
@@ -71,7 +103,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         Some(a) => parse(a),
     };
     match (name.as_str(), arg) {
-        ("help" | "h" | "?", None) => Ok(Command::Help),
+        ("help" | "h" | "?", topic) => Ok(Command::Help(topic.map(str::to_ascii_lowercase))),
         ("quit" | "exit" | "q", None) => Ok(Command::Quit),
         ("clear" | "cls", None) => Ok(Command::Clear),
         ("settings", None) => Ok(Command::Settings),
@@ -128,7 +160,12 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         (other, _) if COMMAND_NAMES.contains(&other) => {
             Err(format!("invalid arguments for /{other}"))
         }
-        (other, _) => Err(format!("unknown command /{other}; try /help")),
+        (other, _) => Err(match closest_command(other) {
+            Some(near) => {
+                format!("unknown command /{other}; did you mean /{near}? (/help lists commands)")
+            }
+            None => format!("unknown command /{other}; /help lists commands"),
+        }),
     }
 }
 
@@ -138,7 +175,11 @@ mod tests {
 
     #[test]
     fn parses_valid_commands() {
-        assert_eq!(parse_command("/help"), Ok(Command::Help));
+        assert_eq!(parse_command("/help"), Ok(Command::Help(None)));
+        assert_eq!(
+            parse_command("/help Solver"),
+            Ok(Command::Help(Some("solver".into())))
+        );
         assert_eq!(
             parse_command("/mode sci"),
             Ok(Command::Mode(Some(Mode::Scientific)))
@@ -179,6 +220,14 @@ mod tests {
     }
 
     #[test]
+    fn suggests_the_nearest_command() {
+        let message = |c: &str| parse_command(c).unwrap_err();
+        assert!(message("/mod").contains("did you mean /mode"));
+        assert!(message("/presicion 3").contains("did you mean /precision"));
+        assert!(message("/qwertyuiop").contains("/help lists commands"));
+    }
+
+    #[test]
     fn rejects_invalid_commands() {
         for bad in [
             "/precision 999",
@@ -187,7 +236,6 @@ mod tests {
             "/mode a b",
             "/frobnicate",
             "/",
-            "/help me",
             "/angle grads",
             "/history 0",
             "/steps maybe",

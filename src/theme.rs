@@ -21,6 +21,8 @@ pub enum Role {
     Expression,
     /// Supporting information.
     Muted,
+    /// The result of a calculation: warm light, set in bold.
+    Answer,
     /// Structural lines such as rules.
     Rule,
     Error,
@@ -30,7 +32,7 @@ impl Role {
     fn rgb(self) -> Rgb {
         match self {
             Role::Accent => BURNT_ORANGE,
-            Role::Expression => WARM_LIGHT,
+            Role::Expression | Role::Answer => WARM_LIGHT,
             Role::Muted => STEEL,
             Role::Rule => SLATE,
             Role::Error => RUST_RED,
@@ -42,6 +44,7 @@ impl Role {
         match self {
             Role::Accent => 33,
             Role::Expression => 37,
+            Role::Answer => 97,
             Role::Muted => 36,
             Role::Rule => 90,
             Role::Error => 31,
@@ -49,7 +52,7 @@ impl Role {
     }
 
     fn bold(self) -> bool {
-        self == Role::Accent
+        matches!(self, Role::Accent | Role::Answer)
     }
 }
 

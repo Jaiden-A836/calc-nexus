@@ -110,7 +110,10 @@ suggestions are made. All Solver commands and `convert(...)` work with Auto off.
 
 ## Interface
 
-Hybrid CLI: banner, then a `calc>` prompt in native scrollback. No fullscreen
-UI. `calc-nexus "<expr>"` runs once and exits (non-zero on error). Colors
-follow the Industrial Forge palette with truecolor, 256-color, 16-color and
-no-color fallbacks; Unicode symbols fall back to ASCII.
+Hybrid CLI: banner, then a prompt in native scrollback. No fullscreen UI.
+`calc-nexus "<expr>"` runs once and exits (non-zero on error).
+
+* **Prompt** (`Session::prompt`): `calc [mode, extras]> `; `repl` colors it (name and arrow orange, mode brackets steel).
+* **Layout** (`render`): two layouts over the same data. *Compact* rows are `= expression   note`; *Steps* blocks are `Step n` notes above expressions, then a rule, an `ANSWER` heading, and `Verification` with optional worked substitution lines (`Solution::evidence`). The renderer is told the available width (`terminal::width`, re-read for every result, so resizing works) and wraps prose only; mathematics is never broken.
+* **Theme** (`theme`): roles map to the Industrial Forge palette — Accent (burnt orange), Answer/Expression (warm light, answer bold), Muted (steel), Error (rust red), Rule (slate). Backgrounds are left to the user's terminal. Color depth falls back truecolor → 256 → 16 → none, and Unicode symbols fall back to ASCII.
+* **Help** (`Renderer::help`): an overview plus topic pages. A test runs every example the help advertises, so the help cannot drift from the implementation.

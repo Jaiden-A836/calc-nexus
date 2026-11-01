@@ -1695,6 +1695,7 @@ fn finish(mut ctx: Matrices<'_>, input: Item, result: MVal) -> Solution {
         answer,
         verification,
         notices: Vec::new(),
+        evidence: Vec::new(),
     }
 }
 
@@ -1956,6 +1957,7 @@ pub fn assignment(
         notices: vec![format!(
             "Stored as {name}. Use it in later calculations; /vars lists stored values."
         )],
+        evidence: Vec::new(),
     };
     Ok((solution, stored))
 }

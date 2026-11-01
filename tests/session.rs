@@ -21,14 +21,14 @@ fn defaults_match_the_specified_startup_state() {
     assert!(banner.contains("Mode       Simple"));
     assert!(banner.contains("Auto       ON"));
     assert!(banner.contains("Precision  10 decimal places"));
-    assert!(banner.contains("Enter an expression or /help."));
+    assert!(banner.contains("/help for commands"));
 }
 
 #[test]
 fn calculates_with_working_and_answer() {
     let text = output(session().handle("(1 + 2) * 3"));
     assert!(text.contains("= 3 * 3"));
-    assert!(text.contains("Answer    9"));
+    assert!(text.contains("Answer   9"));
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn mode_gating_and_auto_suggestion() {
         panic!("expected error")
     };
     assert!(text.contains("requires Scientific"));
-    assert!(text.contains("Auto: try /mode scientific"));
+    assert!(text.contains("Switch with /mode scientific"));
 
     s.handle("/auto off");
     let Reply::Error(text) = s.handle("sin(1)") else {
@@ -55,16 +55,16 @@ fn auto_off_keeps_arithmetic_identical_but_drops_shorthand() {
     let off = output(s.handle("50 * 20%"));
     assert_eq!(on, off);
     assert!(matches!(s.handle("20% of 50"), Reply::Error(_)));
-    assert!(output(s.handle("200 + 10%")).contains("Answer    200.1"));
+    assert!(output(s.handle("200 + 10%")).contains("Answer   200.1"));
     s.handle("/auto on");
-    assert!(output(s.handle("200 + 10%")).contains("Answer    220"));
+    assert!(output(s.handle("200 + 10%")).contains("Answer   220"));
 }
 
 #[test]
 fn precision_command_changes_approximations() {
     let mut s = session();
     s.handle("/precision 3");
-    assert!(output(s.handle("2/3")).contains("~= 0.667 (3 d.p.)"));
+    assert!(output(s.handle("2/3")).contains("~= 0.667  (3 d.p.)"));
 }
 
 #[test]
@@ -97,13 +97,13 @@ fn solver_session() -> Session {
 fn angle_setting_changes_trigonometry_consistently() {
     let mut s = session();
     s.handle("/mode scientific");
-    assert!(output(s.handle("sin(30)")).contains("Answer    1/2"));
+    assert!(output(s.handle("sin(30)")).contains("Answer   1/2"));
     s.handle("/angle radians");
     let text = output(s.handle("sin(30)"));
     assert!(text.contains("~= -0.988031624"), "{text}");
-    assert!(output(s.handle("sin(pi/6)")).contains("Answer    1/2"));
+    assert!(output(s.handle("sin(pi/6)")).contains("Answer   1/2"));
     s.handle("/angle degrees");
-    assert!(output(s.handle("sin(30)")).contains("Answer    1/2"));
+    assert!(output(s.handle("sin(30)")).contains("Answer   1/2"));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn history_lists_and_reruns_calculations() {
     let list = output(s.handle("/history"));
     assert!(list.contains("2 + 2") && list.contains("3 * 3"));
     let rerun = output(s.handle("/history 2"));
-    assert!(rerun.contains("Answer    9"));
+    assert!(rerun.contains("Answer   9"));
     assert!(matches!(s.handle("/history 9"), Reply::Error(_)));
     s.handle("/history clear");
     assert!(s.history().is_empty());
@@ -129,7 +129,7 @@ fn steps_setting_hides_working() {
     s.handle("/steps off");
     let text = output(s.handle("2 + 3 * 4"));
     assert!(!text.contains("3 * 4 = 12"));
-    assert!(text.contains("Answer    14"));
+    assert!(text.contains("Answer   14"));
 }
 
 #[test]

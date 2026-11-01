@@ -17,6 +17,36 @@ fn out(s: &mut Session, line: &str) -> String {
     }
 }
 
+/// The answer block of a result: the lines after `ANSWER`, or after an inline `Answer`.
+fn ans(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.trim() == "ANSWER")
+        .map(|i| i + 1)
+        .or_else(|| {
+            lines
+                .iter()
+                .position(|l| l.trim_start().starts_with("Answer "))
+        });
+    let Some(start) = start else {
+        return String::new();
+    };
+    let mut out = Vec::new();
+    for (i, line) in lines[start..].iter().enumerate() {
+        if line.trim().is_empty() {
+            break;
+        }
+        let line = if i == 0 {
+            line.trim_start().strip_prefix("Answer").unwrap_or(line)
+        } else {
+            line
+        };
+        out.push(line.trim().to_string());
+    }
+    out.join("\n")
+}
+
 fn err(s: &mut Session, line: &str) -> String {
     match s.handle(line) {
         Reply::Error(text) => text,
@@ -28,13 +58,16 @@ fn err(s: &mut Session, line: &str) -> String {
 fn linear_equation_matches_the_specified_layout() {
     let text = out(&mut solver(), "2(x + 3) = 14");
     let expected = [
-        "Problem   Solve for x",
-        "          2(x + 3) = 14",
-        "Step 1    Divide both sides by 2",
-        "          x + 3 = 14 / 2",
-        "Step 3    Subtract 3 from both sides",
-        "          x + 3 - 3 = 7 - 3",
-        "Answer    x = 4",
+        "  Solve for x",
+        "  2(x + 3) = 14",
+        "  Step 1   Divide both sides by 2",
+        "           x + 3 = 14 / 2",
+        "  Step 3   Subtract 3 from both sides",
+        "           x + 3 - 3 = 7 - 3",
+        "  ANSWER\n  x = 4",
+        "  Verification",
+        "  2(4 + 3) = 14",
+        "  14 = 14 OK",
     ];
     for line in expected {
         assert!(text.contains(line), "missing `{line}` in:\n{text}");
@@ -47,10 +80,13 @@ fn linear_equation_matches_the_specified_layout() {
 fn working_has_no_step_limit() {
     // (x + 1)^8 needs many separate distributions; every one is shown.
     let text = out(&mut solver(), "expand((x + 1)^6)");
-    let steps = text.lines().filter(|l| l.starts_with("Step ")).count();
+    let steps = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Step "))
+        .count();
     assert!(steps > 30, "only {steps} steps");
     assert!(
-        text.contains("Answer    x^6 + 6x^5 + 15x^4 + 20x^3 + 15x^2 + 6x + 1"),
+        ans(&text).contains("x^6 + 6x^5 + 15x^4 + 20x^3 + 15x^2 + 6x + 1"),
         "{text}"
     );
 }
@@ -59,13 +95,13 @@ fn working_has_no_step_limit() {
 fn quadratics_systems_and_factoring() {
     let mut s = solver();
     let text = out(&mut s, "x^2 - 5x + 6 = 0");
-    assert!(text.contains("Answer    x = 2\n          x = 3"), "{text}");
+    assert!(ans(&text).contains("x = 2\nx = 3"), "{text}");
     assert!(text.contains("Compute the discriminant"));
     let text = out(&mut s, "x + y = 5; x - y = 1");
-    assert!(text.contains("Answer    x = 3\n          y = 2"), "{text}");
+    assert!(ans(&text).contains("x = 3\ny = 2"), "{text}");
     assert!(text.contains("R2 -> R2 - R1"));
     let text = out(&mut s, "factor(x^2 + 5x + 6)");
-    assert!(text.contains("Answer    (x + 2)(x + 3)"), "{text}");
+    assert!(ans(&text).contains("(x + 2)(x + 3)"), "{text}");
 }
 
 #[test]
@@ -75,7 +111,7 @@ fn matrices_are_stored_and_reused() {
     assert!(text.contains("Stored as A"));
     assert!(out(&mut s, "/vars").contains("A"));
     let text = out(&mut s, "det(A)");
-    assert!(text.contains("Answer    1"), "{text}");
+    assert!(ans(&text).contains("1"), "{text}");
     let text = out(&mut s, "inv(A)");
     assert!(
         text.contains("[  1  -1 ]") && text.contains("[ -1   2 ]"),
@@ -93,8 +129,8 @@ fn matrices_are_stored_and_reused() {
 #[test]
 fn vectors() {
     let mut s = solver();
-    assert!(out(&mut s, "cross([1, 0, 0], [0, 1, 0])").contains("Answer    [0, 0, 1]"));
-    assert!(out(&mut s, "dot([1, 2, 3], [4, 5, 6])").contains("Answer    32"));
+    assert!(ans(&out(&mut s, "cross([1, 0, 0], [0, 1, 0])")).contains("[0, 0, 1]"));
+    assert!(ans(&out(&mut s, "dot([1, 2, 3], [4, 5, 6])")).contains("32"));
     let text = out(&mut s, "mag([1, 2, 3])");
     assert!(
         text.contains("sqrt(14)") && text.contains("(exact)") && text.contains("~= 3.7416573868"),
@@ -107,15 +143,12 @@ fn calculus_distinguishes_exact_and_numerical() {
     let mut s = solver();
     let text = out(&mut s, "diff(x^2 sin(x), x)");
     assert!(text.contains("Product rule"), "{text}");
-    assert!(
-        text.contains("Answer    2x * sin(x) + x^2 * cos(x)"),
-        "{text}"
-    );
+    assert!(ans(&text).contains("2x * sin(x) + x^2 * cos(x)"), "{text}");
     let text = out(&mut s, "integrate(3x^2 + 2x, x)");
-    assert!(text.contains("Answer    x^3 + x^2 + C"), "{text}");
+    assert!(ans(&text).contains("x^3 + x^2 + C"), "{text}");
     assert!(text.contains("OK verified"), "{text}");
     let text = out(&mut s, "integrate(x^2, x, 0, 3)");
-    assert!(text.contains("Answer    9"), "{text}");
+    assert!(ans(&text).contains("9"), "{text}");
     // No closed form: a labelled numerical approximation.
     let text = out(&mut s, "integrate(e^(x^2), x, 0, 1)");
     assert!(
@@ -125,7 +158,7 @@ fn calculus_distinguishes_exact_and_numerical() {
     assert!(text.contains("approximately checked"), "{text}");
     let text = out(&mut s, "limit(sin(x)/x, x, 0)");
     assert!(
-        text.contains("L'Hopital") && text.contains("Answer    1"),
+        text.contains("L'Hopital") && ans(&text).contains("1"),
         "{text}"
     );
 }
@@ -133,8 +166,8 @@ fn calculus_distinguishes_exact_and_numerical() {
 #[test]
 fn units_and_physics() {
     let mut s = solver();
-    assert!(out(&mut s, "5 km to m").contains("Answer    5000 m"));
-    assert!(out(&mut s, "5 km + 300 m").contains("Answer    5.3 km"));
+    assert!(ans(&out(&mut s, "5 km to m")).contains("5000 m"));
+    assert!(ans(&out(&mut s, "5 km + 300 m")).contains("5.3 km"));
     assert!(err(&mut s, "5 m + 3 s").contains("cannot add length (m) and time (s)"));
     assert!(err(&mut s, "5 kg to m").contains("mass"));
     let text = out(&mut s, "newton2(m = 5 kg, a = 2 m/s^2)");
@@ -144,12 +177,12 @@ fn units_and_physics() {
         "Find",
         "Substitute the given values",
         "F = 5 kg * (2 m/s^2)",
-        "Answer    F = 10 N",
+        "ANSWER\n  F = 10 N",
     ] {
         assert!(text.contains(part), "missing `{part}`:\n{text}");
     }
     let text = out(&mut s, "kinetic_energy(m = 2 kg, v = 36 km/h)");
-    assert!(text.contains("Answer    KE = 100 J"), "{text}");
+    assert!(ans(&text).contains("KE = 100 J"), "{text}");
     let text = out(&mut s, "dim(5 km / 2 h)");
     assert!(text.contains("velocity"), "{text}");
     assert!(err(&mut s, "newton2(m = 5 m, a = 2 m/s^2)").contains("must be a mass"));
@@ -158,26 +191,26 @@ fn units_and_physics() {
 #[test]
 fn statistics_and_geometry() {
     let mut s = solver();
-    assert!(out(&mut s, "mean(2, 4, 4, 4, 5, 5, 7, 9)").contains("Answer    5"));
-    assert!(out(&mut s, "stdevp(2, 4, 4, 4, 5, 5, 7, 9)").contains("Answer    2"));
-    assert!(out(&mut s, "median(1, 3, 2)").contains("Answer    2"));
+    assert!(ans(&out(&mut s, "mean(2, 4, 4, 4, 5, 5, 7, 9)")).contains("5"));
+    assert!(ans(&out(&mut s, "stdevp(2, 4, 4, 4, 5, 5, 7, 9)")).contains("2"));
+    assert!(ans(&out(&mut s, "median(1, 3, 2)")).contains("2"));
     let text = out(&mut s, "circle_area(r = 3 m)");
     assert!(
         text.contains("A ~= 28.2743338823 m^2") && text.contains("(approximation)"),
         "{text}"
     );
-    assert!(out(&mut s, "pythagoras(a = 3, b = 4)").contains("Answer    c = 5"));
+    assert!(ans(&out(&mut s, "pythagoras(a = 3, b = 4)")).contains("c = 5"));
 }
 
 #[test]
 fn auto_controls_convenience_not_capability() {
     let mut s = solver();
-    assert!(out(&mut s, "2x + 3x").contains("Answer    5x"));
-    assert!(out(&mut s, "5 km in m").contains("Answer    5000 m"));
+    assert!(ans(&out(&mut s, "2x + 3x")).contains("5x"));
+    assert!(ans(&out(&mut s, "5 km in m")).contains("5000 m"));
     s.handle("/auto off");
     // Explicit syntax still works with Auto off...
-    assert!(out(&mut s, "simplify(2*x + 3*x)").contains("Answer    5x"));
-    assert!(out(&mut s, "convert(5 km, m)").contains("Answer    5000 m"));
+    assert!(ans(&out(&mut s, "simplify(2*x + 3*x)")).contains("5x"));
+    assert!(ans(&out(&mut s, "convert(5 km, m)")).contains("5000 m"));
     // ...but shorthand is not guessed.
     assert!(err(&mut s, "2x + 3x").contains("Auto is OFF"));
     assert!(matches!(s.handle("5 km in m"), Reply::Error(_)));
@@ -200,8 +233,8 @@ fn modes_gate_capabilities_with_helpful_errors() {
         );
     }
     // Ratios and proportions belong to Simple mode.
-    assert!(out(&mut s, "3:4 = x:20").contains("Answer    x = 15"));
-    assert!(out(&mut s, "12:8").contains("Answer    3 : 2"));
+    assert!(ans(&out(&mut s, "3:4 = x:20")).contains("x = 15"));
+    assert!(ans(&out(&mut s, "12:8")).contains("3 : 2"));
 }
 
 #[test]
@@ -226,7 +259,7 @@ fn history_survives_solver_commands_and_replays() {
     out(&mut s, "2x + 4 = 10");
     assert_eq!(s.history().len(), 2);
     let text = out(&mut s, "/history 2");
-    assert!(text.contains("Answer    x = 3"), "{text}");
+    assert!(ans(&text).contains("x = 3"), "{text}");
 }
 
 #[test]

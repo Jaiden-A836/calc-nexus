@@ -47,6 +47,17 @@ impl Capabilities {
     }
 }
 
+/// Columns available for output, clamped to a readable range. Falls back to
+/// `$COLUMNS` and then to 100 when output is not a terminal. Queried for every
+/// result, so resizing the window takes effect immediately.
+pub fn width() -> usize {
+    terminal_size::terminal_size()
+        .map(|(w, _)| usize::from(w.0))
+        .or_else(|| env::var("COLUMNS").ok().and_then(|c| c.trim().parse().ok()))
+        .unwrap_or(100)
+        .clamp(40, 120)
+}
+
 fn env_set(name: &str) -> bool {
     env::var_os(name).is_some_and(|v| !v.is_empty())
 }

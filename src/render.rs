@@ -17,8 +17,10 @@ use crate::value::{Scalar, Value, ratio_to_f64};
 /// Longest expression that still gets its note aligned in a column.
 const NOTE_COLUMN_CAP: usize = 48;
 const RULE_WIDTH: usize = 38;
+/// Left margin of all calculation output.
+const INDENT: usize = 2;
 /// Width of the label column in step layouts.
-const LABEL_WIDTH: usize = 10;
+const LABEL_WIDTH: usize = 9;
 /// Significant digits a 64-bit float can honestly show.
 const FLOAT_DIGITS: i32 = 15;
 
@@ -29,6 +31,10 @@ pub struct Renderer {
     pub notation: Notation,
     /// Write exact non-integers as fractions. Set per solution.
     fractions: bool,
+    /// Columns available for output.
+    pub width: usize,
+    /// Step layout: the answer sits under its own heading.
+    stacked: bool,
 }
 
 struct Symbols {
@@ -38,6 +44,7 @@ struct Symbols {
     approx: &'static str,
     check: &'static str,
     rule: &'static str,
+    pointer: &'static str,
     pi: &'static str,
 }
 
@@ -51,6 +58,7 @@ impl Symbols {
                 approx: "≈",
                 check: "✓",
                 rule: "─",
+                pointer: "›",
                 pi: "π",
             }
         } else {
@@ -61,6 +69,7 @@ impl Symbols {
                 approx: "~=",
                 check: "OK",
                 rule: "-",
+                pointer: ">",
                 pi: "pi",
             }
         }
@@ -94,7 +103,14 @@ impl Renderer {
             precision,
             notation: Notation::Standard,
             fractions: false,
+            width: 100,
+            stacked: false,
         }
+    }
+
+    pub fn with_width(mut self, width: usize) -> Self {
+        self.width = width;
+        self
     }
 
     pub fn with_notation(mut self, notation: Notation) -> Self {
@@ -121,31 +137,47 @@ impl Renderer {
         Symbols::for_caps(self.caps)
     }
 
+    /// A horizontal rule under the left margin, no wider than the terminal.
     fn rule(&self) -> String {
-        self.paint(Role::Rule, &self.sym().rule.repeat(RULE_WIDTH))
+        let len = RULE_WIDTH.min(self.width.saturating_sub(INDENT * 2));
+        format!(
+            "{}{}",
+            self.indent(),
+            self.paint(Role::Rule, &self.sym().rule.repeat(len))
+        )
     }
 
     // ----- screens ---------------------------------------------------------
 
     pub fn banner(&self, settings: &Settings) -> String {
+        let ind = self.indent();
         let mut out = String::new();
-        out.push_str(&self.paint(Role::Accent, "CALC-NEXUS"));
-        out.push('\n');
+        out.push_str(&format!(
+            "{ind}{}  {}\n",
+            self.paint(Role::Accent, "CALC-NEXUS"),
+            self.paint(Role::Muted, concat!("v", env!("CARGO_PKG_VERSION")))
+        ));
         out.push_str(&self.rule());
         out.push('\n');
         out.push_str(&self.settings_block(settings, false));
         out.push_str("\n\n");
-        out.push_str(&self.paint(Role::Muted, "Enter an expression or /help."));
-        out.push('\n');
+        out.push_str(&format!(
+            "{ind}{}\n",
+            self.paint(
+                Role::Muted,
+                "Enter an expression, or /help for commands and examples."
+            )
+        ));
         out
     }
 
     pub fn settings_block(&self, s: &Settings, full: bool) -> String {
-        let row = |label: &str, value: String| {
+        let ind = self.indent();
+        let row = |label: &str, value: String, role: Role| {
             format!(
-                "{}{}",
+                "{ind}{}{}",
                 self.paint(Role::Muted, &format!("{label:<11}")),
-                self.paint(Role::Expression, &value)
+                self.paint(role, &value)
             )
         };
         let on_off = |b: bool| if b { "ON" } else { "OFF" }.to_string();
@@ -155,104 +187,308 @@ impl Renderer {
             "decimal places"
         };
         let mut rows = vec![
-            row("Mode", s.mode.to_string()),
-            row("Auto", on_off(s.auto)),
-            row("Precision", format!("{} {unit}", s.precision)),
+            row("Mode", s.mode.to_string(), Role::Accent),
+            row("Auto", on_off(s.auto), Role::Expression),
+            row(
+                "Precision",
+                format!("{} {unit}", s.precision),
+                Role::Expression,
+            ),
+            row("Angle", s.angle.name().to_string(), Role::Expression),
         ];
         if full {
-            rows.push(row("Angle", s.angle.name().to_string()));
-            rows.push(row("Format", s.notation.name().to_string()));
-            rows.push(row("Steps", on_off(s.steps)));
-            rows.push(row("Color", format!("{:?}", s.color).to_lowercase()));
-            rows.push(row("Unicode", format!("{:?}", s.unicode).to_lowercase()));
+            rows.push(row(
+                "Format",
+                s.notation.name().to_string(),
+                Role::Expression,
+            ));
+            rows.push(row("Steps", on_off(s.steps), Role::Expression));
+            rows.push(row(
+                "Color",
+                format!("{:?}", s.color).to_lowercase(),
+                Role::Expression,
+            ));
+            rows.push(row(
+                "Unicode",
+                format!("{:?}", s.unicode).to_lowercase(),
+                Role::Expression,
+            ));
         }
         rows.join("\n")
     }
 
-    pub fn help(&self) -> String {
-        let cmd = |name: &str, text: &str| {
+    /// Help for a topic (`None` is the overview), or the list of topics on a miss.
+    pub fn help(&self, topic: Option<&str>) -> Result<String, String> {
+        let ind = self.indent();
+        let heading = |t: &str| format!("{ind}{}", self.paint(Role::Accent, t));
+        let row = |left: &str, right: &str| {
             format!(
-                "  {}{}",
-                self.paint(Role::Accent, &format!("{name:<22}")),
-                self.paint(Role::Muted, text)
+                "{ind}  {}{}",
+                self.paint(Role::Expression, &format!("{left:<24}")),
+                self.paint(Role::Muted, right)
             )
         };
-        let mut lines = vec![
-            self.paint(Role::Accent, "Commands"),
-            cmd("/mode [name]", "show or set the mode"),
-            cmd("/auto [on|off]", "show or set Auto interpretation"),
-            cmd("/precision [n]", "decimal places for approximations (0-50)"),
-            cmd("/angle [deg|rad]", "angle unit for trigonometry"),
-            cmd(
-                "/format [std|sci]",
-                "write approximations normally or in e-notation",
-            ),
-            cmd("/steps [on|off]", "show or hide the line-by-line working"),
-            cmd("/color [auto|on|off]", "color output"),
-            cmd("/settings", "show all settings"),
-            cmd(
-                "/history [n|clear]",
-                "list past calculations; re-run entry n",
-            ),
-            cmd("/vars", "list stored vectors and matrices"),
-            cmd("/units", "list supported units"),
-            cmd("/formulas", "list physics and geometry formulas"),
-            cmd("/clear", "clear the screen"),
-            cmd("/help", "show this help"),
-            cmd("/exit", "leave Calc-Nexus"),
-            String::new(),
-            self.paint(Role::Accent, "Modes"),
-        ];
-        for mode in Mode::ALL {
-            lines.push(format!(
-                "  {}{}",
-                self.paint(Role::Accent, &format!("{:<22}", mode.name())),
-                self.paint(Role::Muted, mode.description())
-            ));
-        }
-        lines.push(String::new());
-        lines.push(self.paint(Role::Accent, "Examples"));
-        let examples: [(&str, &str); 5] = [
-            (
-                "Simple",
-                "125 * 48    15% of 850    3/4 + 2/5    3:4 = x:20",
-            ),
-            (
-                "Scientific",
-                "sqrt(144) + 2 * pi    sin(30)    log(100)    5!",
-            ),
-            (
-                "Solver",
-                "2(x + 3) = 14    x^2 - 5x + 6 = 0    factor(x^2 - 9)    expand((x + 1)^3)",
-            ),
-            (
-                "",
-                "det([[1, 2], [3, 4]])    diff(x^2 sin(x), x)    integrate(x e^x, x)",
-            ),
-            (
-                "",
-                "5 km to m    newton2(m = 5 kg, a = 2 m/s^2)    mean(2, 4, 4, 5)",
-            ),
-        ];
-        for (label, text) in examples {
-            lines.push(format!(
-                "  {}{}",
-                self.paint(Role::Muted, &format!("{label:<12}")),
-                self.paint(Role::Expression, text)
-            ));
-        }
-        lines.join("\n")
+        let text = |t: &str| format!("{ind}{}", self.paint(Role::Muted, t));
+        let blank = String::new();
+        let lines: Vec<String> = match topic.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("") | Some("commands") => vec![
+                heading("CALC-NEXUS HELP"),
+                text("Type an expression and press Enter. Commands start with /. Tab completes."),
+                blank.clone(),
+                heading("Modes"),
+                row(
+                    "/mode simple",
+                    "everyday arithmetic, fractions, percentages, ratios",
+                ),
+                row(
+                    "/mode scientific",
+                    "roots, trigonometry, logarithms, constants, factorials",
+                ),
+                row(
+                    "/mode solver",
+                    "algebra, matrices, calculus, physics, units, statistics",
+                ),
+                blank.clone(),
+                heading("Settings"),
+                row("/settings", "show every setting"),
+                row("/auto on|off", "shorthand such as 20% of 50 and 2x"),
+                row("/precision 0-50", "decimal places for approximations"),
+                row(
+                    "/angle deg|rad",
+                    "angle unit for sin, cos, tan and inverses",
+                ),
+                row(
+                    "/format std|sci",
+                    "write approximations normally or as 1.5e3",
+                ),
+                row("/steps on|off", "show or hide the line-by-line working"),
+                row("/color auto|on|off", "color output"),
+                blank.clone(),
+                heading("Session"),
+                row("/history [n|clear]", "list calculations; n re-runs entry n"),
+                row("/vars", "stored vectors and matrices"),
+                row("/units  /formulas", "supported units and formulas"),
+                row("/clear  /exit", "clear the screen; leave"),
+                blank.clone(),
+                heading("More help"),
+                text(
+                    "/help modes   simple   scientific   solver   units   auto   settings   history   limits",
+                ),
+            ],
+            Some("modes") => vec![
+                heading("Modes"),
+                text("Each mode includes the one before it. Switch with /mode; it is remembered."),
+                blank.clone(),
+                row(
+                    "Simple",
+                    "+ - * / ^, parentheses, decimals, fractions, %, ratios, proportions",
+                ),
+                row(
+                    "Scientific",
+                    "adds sqrt, log, sin, pi, e, n!, scientific notation, exact special values",
+                ),
+                row(
+                    "Solver",
+                    "adds equations, algebra, matrices, calculus, physics, statistics, units",
+                ),
+                blank.clone(),
+                text("Using something from a higher mode tells you which mode it needs."),
+            ],
+            Some("simple") => vec![
+                heading("Simple mode"),
+                row("125 * 48", "arithmetic with the usual order of operations"),
+                row("(125 + 75) / 4", "parentheses nest as deeply as you like"),
+                row("3/4 + 2/5", "fractions stay exact: 23/20, then = 1.15"),
+                row("15% of 850", "percentage of a number (Auto)"),
+                row("15% * 850", "the same, written explicitly"),
+                row(
+                    "200 + 10%",
+                    "adds 10% of 200 = 220 (Auto); with Auto off it is 200.1",
+                ),
+                row("12:8", "ratio in lowest terms: 3 : 2"),
+                row("3:4 = x:20", "proportion: x = 15"),
+                row("2^10   (-3)^2", "whole-number powers"),
+            ],
+            Some("scientific") => vec![
+                heading("Scientific mode"),
+                row(
+                    "sqrt(144) + 2 * pi",
+                    "exact 12 + 2π first, then the approximation",
+                ),
+                row(
+                    "sin(30)  cos(60)  tan(45)",
+                    "exact for special angles (see /angle)",
+                ),
+                row(
+                    "asin  acos  atan  sinh  cosh  tanh",
+                    "inverse and hyperbolic functions",
+                ),
+                row(
+                    "log(100)  log(8, 2)  ln(e)  log2",
+                    "base 10, any base, natural",
+                ),
+                row(
+                    "cbrt(27)  root(32, 5)  abs  exp",
+                    "roots and exponentials; 8^(1/3) also works",
+                ),
+                row("5!", "factorial of a whole number"),
+                row("1.5e3 * 2", "scientific notation"),
+                row(
+                    "round(2.567, 1)  floor  ceil",
+                    "rounding; min(a, b, ...) and max",
+                ),
+                text(
+                    "Exact results are shown exactly; irrational ones are approximated in a labelled step.",
+                ),
+            ],
+            Some("solver") => vec![
+                heading("Solver mode"),
+                row(
+                    "2(x + 3) = 14",
+                    "solve an equation (also x^2 - 5x + 6 = 0, cos(x) = x)",
+                ),
+                row(
+                    "x + y = 3; x - y = 1",
+                    "linear system; separate equations with ;",
+                ),
+                row("expand((x+1)^3)  simplify  factor", "algebra"),
+                row(
+                    "det  inv  transpose  rref  rank",
+                    "matrices such as [[1,2],[3,4]]; store with A = [[...]]",
+                ),
+                row(
+                    "dot  cross  mag  angle  proj  unit",
+                    "vectors such as [1, 2, 3]",
+                ),
+                row(
+                    "diff(f, x)  integrate(f, x, a, b)",
+                    "calculus; limit(f, x, 0), limit(f, x, oo)",
+                ),
+                row(
+                    "mean  median  mode  var  stdev",
+                    "statistics: mean(2, 4, 4, 5)",
+                ),
+                row(
+                    "newton2(m = 5 kg, a = 2 m/s^2)",
+                    "formulas: leave out the unknown (see /formulas)",
+                ),
+                row(
+                    "circle_area(r = 3 m)",
+                    "geometry formulas work the same way",
+                ),
+                row("solve(eq, x)", "name the unknown when there are several"),
+            ],
+            Some("units") => vec![
+                heading("Units (Solver mode)"),
+                row(
+                    "5 km to m",
+                    "convert (Auto); convert(5 km, m) works with Auto off",
+                ),
+                row("5 km + 300 m", "units are converted exactly when added"),
+                row(
+                    "10 N / 5 kg",
+                    "results are simplified to m/s^2, N, J, W ...",
+                ),
+                row("100 degC to degF", "temperature scales convert directly"),
+                row("dim(5 km / 2 h)", "dimensional analysis: velocity, L T^-1"),
+                row(
+                    "5 m + 3 s",
+                    "incompatible dimensions are rejected with an explanation",
+                ),
+                text("/units lists every supported unit."),
+            ],
+            Some("auto") => vec![
+                heading("Auto"),
+                text(
+                    "A short, fixed list of conveniences. It changes how input is read, never how it is calculated.",
+                ),
+                blank.clone(),
+                row("20% of 50", "x% of y"),
+                row("200 + 10%", "percentage of the first number"),
+                row("2x + 3x   2(3 + 4)", "implicit multiplication"),
+                row("5 km to m   5 km in m", "unit conversion"),
+                row(
+                    "x + 1 (in Solver)",
+                    "an expression with unknowns is simplified",
+                ),
+                row("sqrt(4) (in Simple)", "suggests the mode you need"),
+                blank.clone(),
+                text(
+                    "With Auto off, write explicit forms: 15% * 850, 2*x, convert(5 km, m), simplify(...).",
+                ),
+            ],
+            Some("settings") => vec![
+                heading("Settings"),
+                text("Changes are saved to config.toml and restored at the next start."),
+                row("/settings", "show everything"),
+                row(
+                    "--mode  --auto  --precision",
+                    "one-run command-line overrides (not saved)",
+                ),
+                row(
+                    "--ascii  --no-color",
+                    "plain terminals; NO_COLOR is respected",
+                ),
+                row(
+                    "--config PATH",
+                    "use another config file (or set CALC_NEXUS_CONFIG)",
+                ),
+                blank.clone(),
+                text("Calculus always uses radians; the angle setting applies to everything else."),
+            ],
+            Some("history") => vec![
+                heading("History"),
+                row(
+                    "Up / Down",
+                    "step through earlier lines; the grey hint completes with Right",
+                ),
+                row("/history", "numbered list with each answer"),
+                row("/history 3", "re-run entry 3 (with the current settings)"),
+                row("/history clear", "forget this session's list"),
+                text(
+                    "Inputs are kept between sessions beside config.toml; results are not stored.",
+                ),
+            ],
+            Some("limits") => vec![
+                heading("Limitations"),
+                text("Approximations are 64-bit floats (about 15 digits). No complex numbers."),
+                text(
+                    "Equations: one unknown, rational coefficients. Factoring finds common factors and rational roots.",
+                ),
+                text("Matrices: exact numeric entries; no eigenvalues. Systems must be linear."),
+                text(
+                    "Integration uses a fixed set of rules, else a labelled numerical method; improper integrals are not supported.",
+                ),
+                text("Units and formulas come from fixed lists."),
+            ],
+            Some(other) => {
+                return Err(format!(
+                    "no help topic `{other}`; try /help, or /help modes|simple|scientific|solver|units|auto|settings|history|limits"
+                ));
+            }
+        };
+        Ok(lines.join("\n"))
     }
 
     pub fn modes_list(&self, current: Mode) -> String {
+        let ind = self.indent();
         Mode::ALL
             .iter()
             .map(|m| {
-                let marker = if *m == current { ">" } else { " " };
+                let active = *m == current;
+                let marker = if active { self.sym().pointer } else { " " };
+                let name = format!("{:<12}", m.name());
                 format!(
-                    "{} {}{}",
+                    "{ind}{} {}{}",
                     self.paint(Role::Accent, marker),
-                    self.paint(Role::Expression, &format!("{:<12}", m.name())),
+                    self.paint(
+                        if active {
+                            Role::Accent
+                        } else {
+                            Role::Expression
+                        },
+                        &name
+                    ),
                     self.paint(Role::Muted, m.description())
                 )
             })
@@ -260,21 +496,36 @@ impl Renderer {
             .join("\n")
     }
 
+    /// A short supporting message, such as feedback after changing a setting.
     pub fn notice(&self, text: &str) -> String {
-        self.paint(Role::Muted, text)
+        wrap(text, self.width.saturating_sub(INDENT))
+            .iter()
+            .map(|l| format!("{}{}", self.indent(), self.paint(Role::Muted, l)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Example inputs for the active mode, offered after a syntax error.
+    pub fn examples(mode: Mode) -> &'static str {
+        match mode {
+            Mode::Simple => "125 * 48    15% of 850    (125 + 75) / 4    3/4 + 2/5",
+            Mode::Scientific => "sqrt(144) + 2 * pi    sin(30)    log(100)    5!",
+            Mode::Solver => "2x + 3 = 11    x^2 - 5x + 6 = 0    det([[1,2],[3,4]])    diff(x^2, x)",
+        }
     }
 
     pub fn list(&self, title: &str, rows: &[(String, String)]) -> String {
+        let ind = self.indent();
         let width = rows
             .iter()
             .map(|(a, _)| a.chars().count())
             .max()
             .unwrap_or(0)
             .max(4);
-        let mut lines = vec![self.paint(Role::Accent, title)];
+        let mut lines = vec![format!("{ind}{}", self.paint(Role::Accent, title))];
         for (a, b) in rows {
             lines.push(format!(
-                "  {}  {}",
+                "{ind}  {}  {}",
                 self.paint(Role::Expression, &format!("{a:<width$}")),
                 self.paint(Role::Muted, b)
             ));
@@ -283,26 +534,60 @@ impl Renderer {
     }
 
     pub fn error_line(&self, text: &str) -> String {
-        format!("{} {}", self.paint(Role::Error, "error:"), text)
+        let ind = self.indent();
+        let wrapped = wrap(text, self.width.saturating_sub(INDENT + 7));
+        let mut out = Vec::new();
+        for (i, line) in wrapped.iter().enumerate() {
+            let head = if i == 0 {
+                self.paint(Role::Error, "error: ")
+            } else {
+                "       ".to_string()
+            };
+            out.push(format!("{ind}{head}{line}"));
+        }
+        out.join("\n")
     }
 
     /// Renders a calculation failure, with a caret for syntax errors.
     pub fn calc_error(&self, input: &str, error: &CalcError, suggestion: Option<Mode>) -> String {
+        self.calc_error_with(input, error, suggestion, None)
+    }
+
+    /// Like [`Renderer::calc_error`], with example inputs offered after a syntax error.
+    pub fn calc_error_with(
+        &self,
+        input: &str,
+        error: &CalcError,
+        suggestion: Option<Mode>,
+        examples: Option<&str>,
+    ) -> String {
+        let ind = self.indent();
         let mut out = self.error_line(&error.to_string());
         if let CalcError::Parse(p) = error {
             let col = input[..p.offset.min(input.len())].chars().count();
             out.push_str(&format!(
-                "\n  {}\n  {}{}",
+                "\n{ind}  {}\n{ind}  {}{}",
                 self.paint(Role::Expression, input.trim_end()),
                 " ".repeat(col),
                 self.paint(Role::Error, "^")
             ));
+            if let Some(examples) = examples {
+                out.push_str(&format!(
+                    "\n{ind}{}",
+                    self.paint(Role::Muted, &format!("Try: {examples}   (/help for more)"))
+                ));
+            }
         }
         if let Some(mode) = suggestion {
-            out.push('\n');
-            out.push_str(&self.paint(
-                Role::Muted,
-                &format!("Auto: try /mode {}", mode.name().to_lowercase()),
+            out.push_str(&format!(
+                "\n{ind}{}",
+                self.paint(
+                    Role::Muted,
+                    &format!(
+                        "Auto: this needs {mode} mode. Switch with /mode {}",
+                        mode.name().to_lowercase()
+                    )
+                )
             ));
         }
         out
@@ -319,26 +604,38 @@ impl Renderer {
     }
 
     fn render_solution(&self, s: &Solution, show_steps: bool) -> String {
-        let sym = self.sym();
-        let mut lines = match s.layout {
-            Layout::Compact => self.compact_working(s, show_steps),
-            Layout::Steps => self.step_working(s, show_steps),
+        let this = Self {
+            stacked: s.layout == Layout::Steps,
+            ..*self
         };
-        lines.push(if s.layout == Layout::Steps {
-            self.rule()
-        } else {
-            String::new()
-        });
-        lines.extend(self.answer_lines(&s.answer, &sym));
-        lines.push(self.verification_line(&s.verification, &sym));
-        for notice in &s.notices {
-            lines.push(self.paint(Role::Muted, &self.fancy(notice)));
+        let sym = this.sym();
+        let mut lines = match s.layout {
+            Layout::Compact => this.compact_working(s, show_steps),
+            Layout::Steps => this.step_working(s, show_steps),
+        };
+        lines.push(String::new());
+        if this.stacked {
+            lines.push(this.rule());
         }
-        if self.uses_floats(s) {
-            lines.push(self.paint(
-                Role::Muted,
-                "Approximations use 64-bit floating point (about 15 significant digits).",
-            ));
+        lines.extend(this.answer_lines(&s.answer, &sym));
+        lines.extend(this.verification_lines(&s.verification, &sym, &s.evidence));
+        let mut notes: Vec<String> = s.notices.iter().map(|n| this.fancy(n)).collect();
+        if this.uses_floats(s) {
+            notes.push(
+                "Approximations use 64-bit floating point (about 15 significant digits).".into(),
+            );
+        }
+        if !notes.is_empty() {
+            lines.push(String::new());
+            for note in notes {
+                for line in wrap(&note, this.width.saturating_sub(INDENT)) {
+                    lines.push(format!(
+                        "{}{}",
+                        " ".repeat(INDENT),
+                        this.paint(Role::Muted, &line)
+                    ));
+                }
+            }
         }
         lines.join("\n")
     }
@@ -351,6 +648,7 @@ impl Renderer {
         let joined = text.join(" ");
         let joined = joined
             .strip_prefix("Answer")
+            .or_else(|| joined.strip_prefix("ANSWER"))
             .unwrap_or(&joined)
             .trim()
             .to_string();
@@ -366,39 +664,53 @@ impl Renderer {
             || matches!(&s.answer, Answer::Items(items) if items.iter().any(|i| matches!(i, Item::Approx { .. })))
     }
 
+    fn indent(&self) -> String {
+        " ".repeat(INDENT)
+    }
+
     fn compact_working(&self, s: &Solution, show_steps: bool) -> Vec<String> {
+        let ind = self.indent();
         let first = self.item_lines(&s.input).join(" ");
-        let mut rows: Vec<(String, Option<String>)> = vec![(format!("  {first}"), None)];
+        let mut rows: Vec<(String, Option<String>)> = vec![(format!("{ind}  {first}"), None)];
         if show_steps {
             let mut shown = first.clone();
             for Step { item, op } in &s.steps {
                 let text = self.item_lines(item).join(" ");
                 // A step that changes nothing visible (such as dropping parentheses that stay) is skipped.
                 if text != shown {
-                    rows.push((format!("= {text}"), Some(self.note(op))));
+                    rows.push((format!("{ind}= {text}"), Some(self.note(op))));
                     shown = text;
                 }
             }
         }
-        let width = rows
+        let cap = NOTE_COLUMN_CAP.min(self.width / 2);
+        let column = rows
             .iter()
             .map(|(e, _)| e.chars().count())
-            .filter(|w| *w <= NOTE_COLUMN_CAP)
+            .filter(|w| *w <= cap)
             .max()
             .unwrap_or(0);
-        rows.iter()
-            .map(|(text, note)| {
-                let pad = width.saturating_sub(text.chars().count());
-                let mut line = self.paint(Role::Expression, text);
-                if let Some(note) = note {
-                    line.push_str(&" ".repeat(pad + 3));
-                    line.push_str(&self.paint(Role::Muted, note));
+        let mut out = Vec::new();
+        for (text, note) in &rows {
+            let len = text.chars().count();
+            out.push(self.paint(Role::Expression, text));
+            let Some(note) = note else { continue };
+            let note_len = note.chars().count();
+            if len <= cap && column + 3 + note_len <= self.width {
+                let last = out.last_mut().expect("just pushed");
+                last.push_str(&" ".repeat(column - len + 3));
+                last.push_str(&self.paint(Role::Muted, note));
+            } else {
+                // Too wide to sit beside the expression: put the note underneath.
+                for line in wrap(note, self.width.saturating_sub(INDENT + 4)) {
+                    out.push(format!("{ind}    {}", self.paint(Role::Muted, &line)));
                 }
-                line
-            })
-            .collect()
+            }
+        }
+        out
     }
 
+    /// A labelled block: `label` in the left column, `lines` beside it.
     fn block(
         &self,
         label: &str,
@@ -406,6 +718,7 @@ impl Renderer {
         lines: &[String],
         body_role: Role,
     ) -> Vec<String> {
+        let ind = self.indent();
         let mut out = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let head = if i == 0 {
@@ -414,49 +727,86 @@ impl Renderer {
                 " ".repeat(LABEL_WIDTH)
             };
             out.push(format!(
-                "{}{}",
+                "{ind}{}{}",
                 self.paint(label_role, &head),
                 self.paint(body_role, line)
             ));
         }
         if lines.is_empty() {
-            out.push(self.paint(label_role, label));
+            out.push(format!("{ind}{}", self.paint(label_role, label)));
         }
         out
     }
 
     fn step_working(&self, s: &Solution, show_steps: bool) -> Vec<String> {
+        let ind = self.indent();
         let mut out = Vec::new();
-        let mut problem = Vec::new();
         if let Some(title) = &s.title {
-            problem.push(self.fancy(title));
+            out.push(format!(
+                "{ind}{}",
+                self.paint(Role::Accent, &self.fancy(title))
+            ));
+            out.push(String::new());
         }
-        problem.extend(self.item_lines(&s.input));
-        out.extend(self.block("Problem", Role::Accent, &problem, Role::Expression));
+        for line in self.item_lines(&s.input) {
+            out.push(format!("{ind}{}", self.paint(Role::Expression, &line)));
+        }
         if !show_steps {
             return out;
         }
         out.push(String::new());
+        let body_width = self.width.saturating_sub(INDENT + LABEL_WIDTH);
         let mut n = 0;
         for (i, Step { item, op }) in s.steps.iter().enumerate() {
             let body = self.item_lines(item);
             if let Op::Section(title) = op {
-                out.extend(self.block(title, Role::Accent, &body, Role::Expression));
+                if title.chars().count() + 2 > LABEL_WIDTH {
+                    out.push(format!("{ind}{}", self.paint(Role::Muted, title)));
+                    out.extend(self.block("", Role::Muted, &body, Role::Expression));
+                } else {
+                    out.extend(self.block(title, Role::Muted, &body, Role::Expression));
+                }
                 continue;
             }
             n += 1;
             if i > 0 {
                 out.push(String::new());
             }
-            let note = self.note(op);
-            out.extend(self.block(&format!("Step {n}"), Role::Muted, &[note], Role::Muted));
+            let note = wrap(&self.note(op), body_width);
+            out.extend(self.block(&format!("Step {n}"), Role::Muted, &note, Role::Muted));
             out.extend(self.block("", Role::Muted, &body, Role::Expression));
         }
         out
     }
 
+    /// The answer, set apart: inline after `Answer` in compact layouts, under
+    /// an `ANSWER` heading in step layouts. `body` lines are already painted.
+    fn answer_block(&self, body: Vec<String>) -> Vec<String> {
+        let ind = self.indent();
+        if self.stacked {
+            let mut out = vec![format!("{ind}{}", self.paint(Role::Accent, "ANSWER"))];
+            out.extend(body.into_iter().map(|l| format!("{ind}{l}")));
+            out
+        } else {
+            let pad = " ".repeat(LABEL_WIDTH);
+            body.into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let head = if i == 0 {
+                        self.paint(Role::Accent, &format!("{:<LABEL_WIDTH$}", "Answer"))
+                    } else {
+                        pad.clone()
+                    };
+                    format!("{ind}{head}{l}")
+                })
+                .collect()
+        }
+    }
+
     fn answer_lines(&self, answer: &Answer, sym: &Symbols) -> Vec<String> {
         let tag = |t: &str| self.paint(Role::Muted, t);
+        let strong = |t: &str| self.paint(Role::Answer, t);
+        let plain = |t: &str| self.paint(Role::Expression, t);
         match answer {
             Answer::Value(v) => {
                 let unit = v
@@ -467,12 +817,7 @@ impl Renderer {
                 match &v.scalar {
                     Scalar::Exact(r) => {
                         let exact = self.exact_text(r);
-                        let mut lines = self.block(
-                            "Answer",
-                            Role::Accent,
-                            &[format!("{}{unit}", self.localize(&exact))],
-                            Role::Accent,
-                        );
+                        let mut body = vec![strong(&format!("{}{unit}", self.localize(&exact)))];
                         if exact.contains('/') {
                             let approx = self.decimal_text(r);
                             let (sign, tail) = if is_terminating(r) && self.fits_precision(r) {
@@ -480,58 +825,48 @@ impl Renderer {
                             } else {
                                 (
                                     sym.approx,
-                                    format!(" {}", tag(&format!("({} d.p.)", self.precision))),
+                                    format!("  {}", tag(&format!("({} d.p.)", self.precision))),
                                 )
                             };
-                            lines.push(format!(
-                                "{}{}{tail}",
-                                " ".repeat(LABEL_WIDTH),
-                                self.paint(Role::Expression, &format!("{sign} {approx}{unit}")),
+                            body.push(format!(
+                                "{}{tail}",
+                                plain(&format!("{sign} {approx}{unit}"))
                             ));
                         }
-                        lines
+                        self.answer_block(body)
                     }
                     Scalar::Approx(f) => {
                         let text = format!("{} {}{unit}", sym.approx, self.float(*f));
-                        let mut lines = self.block("Answer", Role::Accent, &[text], Role::Accent);
-                        lines[0].push_str(&format!("  {}", tag("(approximation)")));
-                        lines
+                        self.answer_block(vec![format!(
+                            "{}  {}",
+                            strong(&text),
+                            tag("(approximation)")
+                        )])
                     }
                 }
             }
-            Answer::Symbolic { exact, approx } => {
-                let mut lines =
-                    self.block("Answer", Role::Accent, &[self.expr(exact)], Role::Accent);
-                lines[0].push_str(&format!("  {}", tag("(exact)")));
-                lines.push(format!(
-                    "{}{}  {}",
-                    " ".repeat(LABEL_WIDTH),
-                    self.paint(
-                        Role::Expression,
-                        &format!("{} {}", sym.approx, self.float(*approx))
-                    ),
+            Answer::Symbolic { exact, approx } => self.answer_block(vec![
+                format!("{}  {}", strong(&self.expr(exact)), tag("(exact)")),
+                format!(
+                    "{}  {}",
+                    plain(&format!("{} {}", sym.approx, self.float(*approx))),
                     tag("(approximation)")
-                ));
-                lines
-            }
-            Answer::Ratio(a, b) => self.block(
-                "Answer",
-                Role::Accent,
-                &[format!("{a} : {b}")],
-                Role::Accent,
-            ),
+                ),
+            ]),
+            Answer::Ratio(a, b) => self.answer_block(vec![strong(&format!("{a} : {b}"))]),
             Answer::Items(items) => {
-                let mut lines: Vec<String> = Vec::new();
+                let mut body: Vec<String> = Vec::new();
                 for item in items {
-                    let mut text = self.item_lines(item);
-                    if let Some(first) = text.first_mut()
-                        && matches!(item, Item::Approx { .. })
-                    {
-                        first.push_str("  (approximation)");
+                    let approx = matches!(item, Item::Approx { .. });
+                    for (i, line) in self.item_lines(item).into_iter().enumerate() {
+                        let mut text = strong(&line);
+                        if approx && i == 0 {
+                            text.push_str(&format!("  {}", tag("(approximation)")));
+                        }
+                        body.push(text);
                     }
-                    lines.append(&mut text);
                 }
-                self.block("Answer", Role::Accent, &lines, Role::Accent)
+                self.answer_block(body)
             }
         }
     }
@@ -561,31 +896,60 @@ impl Renderer {
         }
     }
 
-    fn verification_line(&self, v: &Verification, sym: &Symbols) -> String {
-        let label = self.paint(Role::Muted, &format!("{:<LABEL_WIDTH$}", "Check"));
-        match v {
-            Verification::Verified(d) => format!(
-                "{label}{} {}",
-                self.paint(Role::Accent, &format!("{} verified", sym.check)),
-                self.paint(Role::Muted, &format!("({d})"))
+    fn verification_lines(
+        &self,
+        v: &Verification,
+        sym: &Symbols,
+        evidence: &[String],
+    ) -> Vec<String> {
+        let (status, role, detail) = match v {
+            Verification::Verified(d) => (format!("{} verified", sym.check), Role::Accent, d),
+            Verification::ApproximatelyChecked(d) => (
+                format!("{} approximately checked", sym.approx),
+                Role::Muted,
+                d,
             ),
-            Verification::ApproximatelyChecked(d) => {
-                format!(
-                    "{label}{}",
-                    self.paint(Role::Muted, &format!("approximately checked ({d})"))
-                )
-            }
             Verification::Unverified(d) => {
-                format!(
-                    "{label}{}",
-                    self.paint(Role::Muted, &format!("not independently verified ({d})"))
-                )
+                ("not independently verified".to_string(), Role::Muted, d)
             }
-            Verification::Failed(d) => format!(
-                "{label}{}",
-                self.paint(Role::Error, &format!("CHECK FAILED: {d}"))
-            ),
+            Verification::Failed(d) => ("CHECK FAILED".to_string(), Role::Error, d),
+        };
+        let ind = self.indent();
+        let label_width = if self.stacked { 0 } else { LABEL_WIDTH };
+        let full = format!("{status} - {detail}");
+        let wrapped = wrap(&full, self.width.saturating_sub(INDENT + label_width));
+        let mut out = Vec::new();
+        if self.stacked {
+            out.push(String::new());
+            out.push(format!("{ind}{}", self.paint(Role::Muted, "Verification")));
         }
+        for (i, line) in wrapped.iter().enumerate() {
+            let head = if self.stacked {
+                String::new()
+            } else if i == 0 {
+                self.paint(Role::Muted, &format!("{:<LABEL_WIDTH$}", "Check"))
+            } else {
+                " ".repeat(LABEL_WIDTH)
+            };
+            let body = if i == 0 {
+                let (lead, rest) = line.split_at(status.len().min(line.len()));
+                format!(
+                    "{}{}",
+                    self.paint(role, lead),
+                    self.paint(Role::Muted, rest)
+                )
+            } else {
+                self.paint(Role::Muted, line)
+            };
+            out.push(format!("{ind}{head}{body}"));
+        }
+        if self.stacked {
+            for line in evidence {
+                let text = self.fancy(line).replace("[ok]", sym.check);
+                out.push(format!("{ind}{}", self.paint(Role::Expression, &text)));
+            }
+        }
+        out
     }
 
     // ----- numbers and notes -------------------------------------------------
@@ -1030,6 +1394,30 @@ fn unary_minus(text: &str) -> String {
     out
 }
 
+/// Breaks `text` into lines of at most `width` characters at spaces.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(20);
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let extra = usize::from(!line.is_empty());
+            if !line.is_empty() && line.chars().count() + extra + word.chars().count() > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// Extra context for adding fractions whose denominators differ.
 fn common_denominator(a: &BigRational, b: &BigRational) -> String {
     if a.denom().is_one() || b.denom().is_one() || a.denom() == b.denom() {
@@ -1109,18 +1497,18 @@ mod tests {
         let text = render("2 + 3 * 4");
         let lines: Vec<_> = text.lines().collect();
         assert!(lines[0].trim_end().ends_with("2 + 3 * 4"));
-        assert!(lines[1].starts_with("= 2 + 12"));
+        assert!(lines[1].trim_start().starts_with("= 2 + 12"));
         assert!(lines[1].contains("3 * 4 = 12"));
-        assert!(lines[2].starts_with("= 14"));
-        assert!(text.contains("Answer    14"));
+        assert!(lines[2].trim_start().starts_with("= 14"));
+        assert!(text.contains("Answer   14"));
         assert!(text.contains("OK verified"));
     }
 
     #[test]
     fn non_terminating_fractions_show_exact_and_approximate() {
         let text = render("1/3");
-        assert!(text.contains("Answer    1/3"));
-        assert!(text.contains("~= 0.3333333333 (10 d.p.)"));
+        assert!(text.contains("Answer   1/3"));
+        assert!(text.contains("~= 0.3333333333  (10 d.p.)"));
     }
 
     #[test]
@@ -1128,10 +1516,10 @@ mod tests {
         let text = render("3/4 + 2/5");
         assert!(text.contains("  3/4 + 2/5"));
         assert!(text.contains("= 23/20"));
-        assert!(text.contains("Answer    23/20"));
+        assert!(text.contains("Answer   23/20"));
         assert!(text.contains("= 1.15"));
-        assert!(render("0.5 + 0.25").contains("Answer    0.75"));
-        assert!(render("200 + 10%").contains("Answer    220"));
+        assert!(render("0.5 + 0.25").contains("Answer   0.75"));
+        assert!(render("200 + 10%").contains("Answer   220"));
     }
 
     #[test]
@@ -1152,7 +1540,7 @@ mod tests {
         let sol = solve("(1/3)^2", Context::new(Mode::Simple, true)).unwrap();
         let text = r.solution(&sol, true);
         assert!(
-            text.contains("(1/3)^2") && text.contains("Answer    1/9"),
+            text.contains("(1/3)^2") && text.contains("Answer   1/9"),
             "{text}"
         );
         // Dropping parentheses that stay on screen is not shown as a separate row.
@@ -1176,7 +1564,7 @@ mod tests {
         let s = solve("2 + 3 * 4", Context::new(Mode::Simple, true)).unwrap();
         let text = plain().solution(&s, false);
         assert!(!text.contains("3 * 4 = 12"));
-        assert!(text.contains("Answer    14"));
+        assert!(text.contains("Answer   14"));
     }
 
     #[test]
@@ -1185,8 +1573,8 @@ mod tests {
         let err = solve(input, Context::new(Mode::Simple, true)).unwrap_err();
         let text = plain().calc_error(input, &err, None);
         let lines: Vec<_> = text.lines().collect();
-        assert!(lines[0].starts_with("error:"));
-        assert_eq!(lines[2].find('^'), Some(2 + 4));
+        assert!(lines[0].trim_start().starts_with("error:"));
+        assert_eq!(lines[2].find('^'), Some(4 + 4));
     }
 
     #[test]

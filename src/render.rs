@@ -1287,7 +1287,9 @@ impl Renderer {
                             wrap_fraction: true,
                         },
                     );
-                    return format!("{left}{}", self.fmt(rhs, PLAIN));
+                    let mut left = left;
+                    left.push_str(&self.fmt(rhs, PLAIN));
+                    return left;
                 }
                 let (left, right, text) = match op {
                     BinOp::Add => (PLAIN, SIGNED, " + ".to_string()),
@@ -1315,7 +1317,12 @@ impl Renderer {
                 {
                     right_text = format!("({right_text})");
                 }
-                format!("{}{}{}", self.fmt(lhs, left), text, right_text)
+                // Append to the left text in place: building a long left-leaning sum then
+                // costs time proportional to its length rather than its length squared.
+                let mut out = self.fmt(lhs, left);
+                out.push_str(&text);
+                out.push_str(&right_text);
+                out
             }
         }
     }

@@ -17,7 +17,7 @@ use crate::config::Angle;
 use crate::error::EvalError;
 use crate::expr::{BinOp, Expr};
 use crate::mode::is_constant;
-use crate::solution::{Answer, Op, Step};
+use crate::solution::{Answer, Item, Op, Step};
 use crate::units::{self, Unit};
 use crate::value::{ExactPow, Scalar, Value, binary, ratio_to_f64, scalar_binary, try_pow_exact};
 
@@ -93,25 +93,39 @@ pub fn fold_fractions(expr: &Expr) -> Expr {
 }
 
 pub fn simplify(expr: &Expr, env: &Env) -> Result<Simplified, EvalError> {
-    let mut steps = Vec::new();
-    let mut current = expr.clone();
+    let mut steps: Vec<Step> = Vec::new();
     let mut exact_form = None;
+    // Each step owns its expression and the next step reads it back, so a long calculation
+    // does not copy the whole expression twice per step.
     loop {
-        let (next, op) = match reduce(&current, env)? {
+        let current = match steps.last() {
+            Some(Step {
+                item: Item::Expr(e),
+                ..
+            }) => e,
+            _ => expr,
+        };
+        let (next, op) = match reduce(current, env)? {
             Reduce::Value => break,
             Reduce::Done(next, op) => (next, *op),
             Reduce::Stuck => {
                 if exact_form.is_none() {
                     exact_form = Some(current.clone());
                 }
-                approximate_next(&current, env)?.ok_or_else(|| {
+                approximate_next(current, env)?.ok_or_else(|| {
                     EvalError::Unsupported("this expression cannot be evaluated".into())
                 })?
             }
         };
-        steps.push(Step::expr(next.clone(), op));
-        current = next;
+        steps.push(Step::expr(next, op));
     }
+    let mut current = match steps.last() {
+        Some(Step {
+            item: Item::Expr(e),
+            ..
+        }) => e.clone(),
+        _ => expr.clone(),
+    };
     if let Some(value) = current.as_value()
         && let Some((tidy, op)) = tidy_units(&value)
     {

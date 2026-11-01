@@ -7,6 +7,7 @@
 //! the original equation.
 
 use std::collections::BTreeMap;
+use std::sync::RwLock;
 
 use crate::config::Angle;
 use crate::error::EvalError;
@@ -592,12 +593,238 @@ static FORMULAS: &[Formula] = &[
     },
 ];
 
-pub fn all() -> &'static [Formula] {
-    FORMULAS
+/// Formulas the user defined in `definitions.toml`. Leaked for the life of the program, like
+/// user units, because a `Formula` is borrowed for `'static` while a calculation runs.
+static USER_FORMULAS: RwLock<Vec<&'static Formula>> = RwLock::new(Vec::new());
+
+/// Every formula: the built-in library, then the user's.
+pub fn all() -> Vec<&'static Formula> {
+    let mut out: Vec<&'static Formula> = FORMULAS.iter().collect();
+    out.extend(user_formulas());
+    out
+}
+
+pub fn user_formulas() -> Vec<&'static Formula> {
+    USER_FORMULAS.read().map(|f| f.clone()).unwrap_or_default()
 }
 
 pub fn find(name: &str) -> Option<&'static Formula> {
-    FORMULAS.iter().find(|f| f.id == name)
+    FORMULAS.iter().find(|f| f.id == name).or_else(|| {
+        USER_FORMULAS
+            .read()
+            .ok()?
+            .iter()
+            .copied()
+            .find(|f| f.id == name)
+    })
+}
+
+/// True when `unit` (such as `m/s^2`) is a unit expression Calc-Nexus can read.
+pub fn is_unit_text(unit: &str) -> bool {
+    matches!(
+        parse(
+            &format!("1 {unit}"),
+            ParseOptions {
+                shorthand: false,
+                units: true
+            }
+        ),
+        Ok(Expr::Qty(..))
+    )
+}
+
+/// A formula written by the user, as plain text.
+pub struct FormulaSpec {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub equation: String,
+    /// `(symbol, name, unit, default)`
+    pub vars: Vec<(String, String, String, Option<String>)>,
+    /// `(variable, expression)` rearrangements given explicitly.
+    pub solve: Vec<(String, String)>,
+}
+
+/// A polynomial written so that it can be read back: `2 * x^2 * y - 3 * x + 1`.
+fn poly_text(p: &crate::engine::poly::Poly) -> String {
+    use num_traits::{One, Signed};
+    let mut out = String::new();
+    for (monomial, coefficient) in p.terms() {
+        let mut factors: Vec<String> = Vec::new();
+        let magnitude = coefficient.abs();
+        if !magnitude.is_one() || monomial.is_empty() {
+            factors.push(format!("({magnitude})"));
+        }
+        for (name, power) in monomial {
+            factors.push(if *power == 1 {
+                name.clone()
+            } else {
+                format!("{name}^{power}")
+            });
+        }
+        let term = factors.join(" * ");
+        if out.is_empty() {
+            if coefficient.is_negative() {
+                out.push('-');
+            }
+        } else {
+            out.push_str(if coefficient.is_negative() {
+                " - "
+            } else {
+                " + "
+            });
+        }
+        out.push_str(&term);
+    }
+    if out.is_empty() {
+        out.push('0');
+    }
+    out
+}
+
+fn leak(text: &str) -> &'static str {
+    Box::leak(text.to_string().into_boxed_str())
+}
+
+/// Checks a user formula and adds it. Rearrangements the user did not give are derived when the
+/// equation is a polynomial that is linear in the variable.
+pub fn define_formula(spec: &FormulaSpec) -> Result<&'static Formula, String> {
+    let valid_id = |t: &str| {
+        !t.is_empty()
+            && t.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && t.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+    if !valid_id(&spec.id) {
+        return Err(format!(
+            "formula id `{}` must be lowercase letters, digits and `_`, starting with a letter",
+            spec.id
+        ));
+    }
+    if crate::mode::is_function_name(&spec.id) || crate::mode::required_mode(&spec.id).is_some() {
+        return Err(format!(
+            "`{}` is already a function, command or formula",
+            spec.id
+        ));
+    }
+    let id = &spec.id;
+    let plain = ParseOptions {
+        shorthand: true,
+        units: false,
+    };
+    let equation = parse(&spec.equation, plain)
+        .map_err(|e| format!("{id}: the equation is not valid ({e})"))?;
+    let Expr::Eq(lhs, rhs) = &equation else {
+        return Err(format!(
+            "{id}: the equation needs an `=`, for example F = m*a"
+        ));
+    };
+    if spec.vars.len() < 2 {
+        return Err(format!("{id}: list at least two variables"));
+    }
+    let mut vars = Vec::new();
+    for (symbol, name, unit, default) in &spec.vars {
+        let ok = symbol
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+            && symbol
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok
+            || crate::mode::is_function_name(symbol)
+            || vars.iter().any(|v: &Var| v.symbol == symbol)
+        {
+            return Err(format!(
+                "{id}: `{symbol}` cannot be used as a variable name (letters and digits, not a function, not repeated)"
+            ));
+        }
+        if !unit.is_empty() && !is_unit_text(unit) {
+            return Err(format!(
+                "{id}: cannot read the unit `{unit}` for {symbol} (write units like m/s^2 or kg*m/s^2, without parentheses)"
+            ));
+        }
+        if let Some(d) = default {
+            let parsed = parse(
+                d,
+                ParseOptions {
+                    shorthand: false,
+                    units: true,
+                },
+            );
+            if parsed.is_err() {
+                return Err(format!("{id}: the default `{d}` for {symbol} is not valid"));
+            }
+        }
+        vars.push(Var {
+            symbol: leak(symbol),
+            name: leak(if name.is_empty() { symbol } else { name }),
+            unit: leak(unit),
+            default: default.as_deref().map(leak),
+        });
+    }
+    let mut used = equation.names();
+    used.retain(|n| !crate::mode::is_constant(n));
+    if let Some(unknown) = used.iter().find(|n| !vars.iter().any(|v| v.symbol == **n)) {
+        return Err(format!(
+            "{id}: `{unknown}` appears in the equation but is not listed in vars"
+        ));
+    }
+
+    // Rearrangements: the user's own, then derived ones for variables not covered.
+    let mut solutions: Vec<(String, String)> = Vec::new();
+    for (symbol, text) in &spec.solve {
+        if !vars.iter().any(|v| v.symbol == symbol) {
+            return Err(format!(
+                "{id}: solve names `{symbol}`, which is not a variable"
+            ));
+        }
+        if parse(text, plain).is_err() {
+            return Err(format!("{id}: the expression for {symbol} is not valid"));
+        }
+        solutions.push((symbol.clone(), text.clone()));
+    }
+    let difference = crate::engine::poly::Poly::from_expr(&Expr::minus(
+        Expr::group((**lhs).clone()),
+        Expr::group((**rhs).clone()),
+    ));
+    for var in &vars {
+        if solutions.iter().any(|(s, _)| s == var.symbol) {
+            continue;
+        }
+        if let Some(p) = &difference
+            && p.degree_in(var.symbol) == 1
+        {
+            let (c0, c1) = (p.coeff_in(var.symbol, 0), p.coeff_in(var.symbol, 1));
+            let text = format!("-({})/({})", poly_text(&c0), poly_text(&c1));
+            solutions.push((var.symbol.to_string(), text));
+        }
+    }
+    if solutions.is_empty() {
+        return Err(format!(
+            "{id}: no variable can be solved for; give rearrangements in a [formula.solve] table"
+        ));
+    }
+    let solutions: Vec<(&'static str, &'static str)> =
+        solutions.iter().map(|(s, e)| (leak(s), leak(e))).collect();
+    let formula: &'static Formula = Box::leak(Box::new(Formula {
+        id: leak(id),
+        title: leak(if spec.title.is_empty() {
+            id
+        } else {
+            &spec.title
+        }),
+        category: leak(&spec.category),
+        equation: leak(&spec.equation),
+        vars: Box::leak(vars.into_boxed_slice()),
+        solutions: Box::leak(solutions.into_boxed_slice()),
+        sample: &[],
+    }));
+    USER_FORMULAS
+        .write()
+        .map_err(|_| "the formula table is unavailable".to_string())?
+        .push(formula);
+    Ok(formula)
 }
 
 impl Formula {
@@ -1181,7 +1408,7 @@ mod tests {
 
     #[test]
     fn every_rearrangement_reproduces_the_sample_values() {
-        for f in all() {
+        for f in FORMULAS.iter() {
             let sample: BTreeMap<&str, f64> = f.sample.iter().copied().collect();
             // The equation itself holds for the sample.
             let (l, r) = f.equation.split_once('=').expect("equation");
@@ -1215,7 +1442,7 @@ mod tests {
     #[test]
     fn units_in_the_table_parse_and_ids_are_unique() {
         let mut ids = std::collections::BTreeSet::new();
-        for f in all() {
+        for f in FORMULAS.iter() {
             assert!(ids.insert(f.id), "duplicate formula id {}", f.id);
             for v in f.vars {
                 expected_unit(v);

@@ -398,3 +398,30 @@ fn square_roots_keep_exact_surd_form() {
     let text = out(&mut s, "sqrt(3) + sqrt(2)");
     assert!(text.contains("approximation"));
 }
+
+#[test]
+fn units_can_be_defined_and_removed_while_running() {
+    let mut s = solver();
+    assert!(err(&mut s, "2 itfathom to m").contains("not a known unit"));
+    assert!(out(&mut s, "/unit itfathom, itfathoms = 1.8288 m").contains("Unit defined"));
+    assert!(ans(&out(&mut s, "2 itfathom to m")).starts_with("3.6576 m"));
+    assert!(out(&mut s, "/units").contains("itfathoms"));
+    assert!(err(&mut s, "/unit itfathom = 2 m").contains("already a unit"));
+    assert!(err(&mut s, "/unit m = 2 ft").contains("already a unit"));
+    assert!(out(&mut s, "/unit remove itfathom").contains("removed"));
+    assert!(err(&mut s, "/unit remove itfathom").contains("not a unit you defined"));
+    assert!(err(&mut s, "/unit remove m").contains("built-in"));
+    assert!(err(&mut s, "/unit nonsense").contains("expects names and a value"));
+}
+
+#[test]
+fn roots_of_derived_units_use_si_base_units() {
+    let mut s = solver();
+    // r from F = G m1 m2 / r^2 takes the root of m^3*kg/(s^2*N), which is m^2.
+    let text = out(
+        &mut s,
+        "gravitation(F = 686 N, m1 = 5.97e24 kg, m2 = 70 kg)",
+    );
+    assert!(ans(&text).contains("6376421.09"), "{}", ans(&text));
+    assert!(ans(&text).contains(" m"));
+}

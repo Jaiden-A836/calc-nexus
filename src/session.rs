@@ -3,14 +3,15 @@
 use std::path::PathBuf;
 
 use crate::auto::{explain_when_off, suggest_mode};
-use crate::command::{Command, HistoryArg, parse_command};
+use crate::command::{Command, HistoryArg, UnitArg, parse_command};
 use crate::config::Settings;
+use crate::definitions::{self, Definitions, UnitEntry};
 use crate::engine::{Context, Variables, formulas, solve, solve_full};
 use crate::error::CalcError;
 use crate::render::Renderer;
 use crate::solution::Solution;
 use crate::terminal::Capabilities;
-use crate::units::{UNITS, dim_name};
+use crate::units::{self, dim_name};
 
 /// Most calculations kept in the in-memory history.
 const HISTORY_LIMIT: usize = 1000;
@@ -30,6 +31,7 @@ pub struct Session {
     /// session, without one-run command-line overrides such as `--ascii`.
     stored: Settings,
     config_path: Option<PathBuf>,
+    definitions_path: Option<PathBuf>,
     caps: Capabilities,
     history: Vec<String>,
     vars: Variables,
@@ -42,6 +44,7 @@ impl Session {
             stored: settings.clone(),
             settings,
             config_path,
+            definitions_path: None,
             caps,
             history: Vec::new(),
             vars: Variables::new(),
@@ -52,6 +55,12 @@ impl Session {
     /// active ones because of command-line overrides.
     pub fn with_stored(mut self, stored: Settings) -> Self {
         self.stored = stored;
+        self
+    }
+
+    /// Where `/unit` saves the user's units and formulas (`None` keeps them for this run only).
+    pub fn with_definitions(mut self, path: Option<PathBuf>) -> Self {
+        self.definitions_path = path;
         self
     }
 
@@ -244,9 +253,10 @@ impl Session {
                 ))
             }
             Command::History(arg) => self.history_command(arg),
+            Command::Unit(arg) => self.unit_command(arg),
             Command::Vars => Reply::Output(self.vars_list()),
             Command::Units => {
-                let rows: Vec<_> = UNITS
+                let rows: Vec<_> = crate::units::all()
                     .iter()
                     .map(|d| (d.names.join(", "), dim_name(&d.dim)))
                     .collect();
@@ -263,6 +273,44 @@ impl Session {
                 ))
             }
         }
+    }
+
+    fn unit_command(&mut self, arg: UnitArg) -> Reply {
+        let r = self.renderer();
+        let error = |message: String| Reply::Error(r.error_line(&message));
+        let mut defs = match &self.definitions_path {
+            Some(path) => match Definitions::load(path) {
+                Ok(defs) => defs,
+                Err(e) => return error(e),
+            },
+            None => Definitions::default(),
+        };
+        let message = match arg {
+            UnitArg::Define { names, value } => {
+                if let Err(e) = definitions::define_unit(&names, &value) {
+                    return error(e);
+                }
+                let message = format!("Unit defined: 1 {} = {value}", names[0]);
+                defs.unit.push(UnitEntry { names, value });
+                message
+            }
+            UnitArg::Remove(name) => match units::remove_user_unit(&name) {
+                Err(e) => return error(e),
+                Ok(false) => return error(format!("`{name}` is not a unit you defined")),
+                Ok(true) => {
+                    defs.unit.retain(|u| !u.names.contains(&name));
+                    format!("Unit removed: {name}")
+                }
+            },
+        };
+        let mut out = r.notice(&message);
+        if let Some(path) = &self.definitions_path
+            && let Err(e) = defs.save(path)
+        {
+            out.push('\n');
+            out.push_str(&r.error_line(&format!("could not save the definition: {e}")));
+        }
+        Reply::Output(out)
     }
 
     fn history_command(&mut self, arg: HistoryArg) -> Reply {

@@ -4,6 +4,7 @@ use clap::Parser;
 
 use calc_nexus::cli::Cli;
 use calc_nexus::config::{self, Detect, Settings};
+use calc_nexus::definitions::{self, Definitions};
 use calc_nexus::repl;
 use calc_nexus::session::{Reply, Session};
 use calc_nexus::terminal::Capabilities;
@@ -63,6 +64,17 @@ fn run() -> ExitCode {
     if let Some(warning) = warning {
         eprintln!("warning: {warning}; using default settings");
     }
+    let definitions_path = config_path.as_deref().map(definitions::path_beside);
+    if let Some(path) = &definitions_path {
+        match Definitions::load(path) {
+            Ok(defs) => {
+                for problem in defs.install() {
+                    eprintln!("warning: {}: {problem}", path.display());
+                }
+            }
+            Err(e) => eprintln!("warning: {e}; ignoring custom units and formulas"),
+        }
+    }
 
     if !cli.expression.is_empty() {
         // One-shot runs never persist settings.
@@ -88,6 +100,7 @@ fn run() -> ExitCode {
         .unwrap_or_default();
     let mut session = Session::new(settings, config_path, caps)
         .with_stored(stored)
+        .with_definitions(definitions_path)
         .with_history(entries);
     match repl::run(&mut session, history.as_deref(), color) {
         Ok(()) => ExitCode::SUCCESS,

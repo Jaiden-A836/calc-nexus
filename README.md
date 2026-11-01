@@ -113,11 +113,37 @@ Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`, `--a
 | `/settings` | Show all settings |
 | `/history [n\|clear]` | List calculations; re-run entry `n` |
 | `/vars` | List stored vectors and matrices |
-| `/units`, `/formulas` | List supported units and formulas |
+| `/units`, `/formulas` | List supported units and formulas, including your own |
+| `/unit furlong = 201.168 m` | Define a unit in terms of existing ones (saved); `/unit remove furlong` |
 | `/help [topic]` | Help overview or a topic |
 | `/clear`, `/exit` | Clear the screen, quit (`Ctrl-D` also quits) |
 
 Settings are saved to `config.toml` in the platform config directory (override with `--config` or `CALC_NEXUS_CONFIG`). Calculation history is saved to `history.txt` beside it (inputs only).
+
+## Custom units and formulas
+
+Add your own in `definitions.toml`, beside the config file (`/unit` writes the same file):
+
+```toml
+[[unit]]
+names = ["furlong", "furlongs"]
+value = "201.168 m"          # measured in units that already exist
+
+[[formula]]
+id = "spring"
+title = "Hooke's law"
+equation = "F = k*x"
+vars = [
+  { symbol = "F", name = "force", unit = "N" },
+  { symbol = "k", name = "spring constant", unit = "N/m" },
+  { symbol = "x", name = "extension", unit = "m" },
+]
+# Only needed when a variable cannot be rearranged automatically (powers, quotients):
+# [formula.solve]
+# r = "sqrt(G*m1*m2/F)"
+```
+
+Then `3 furlongs to m` and `spring(k = 200 N/m, x = 0.05 m)` work like the built-in ones, including unit checks and the substitution check. Units in `vars` are written like `m/s^2` or `kg*m/s^2` (no parentheses). Rearrangements are derived automatically only when the equation is a polynomial that is linear in the variable. Problems in the file are reported as warnings at startup and the rest still loads. Saving with `/unit` rewrites the file, so comments in it are not kept.
 
 ## Limitations
 
@@ -130,7 +156,7 @@ Calc-Nexus covers a defined subset of each area and says so when input is outsid
 - Square roots are simplified to `k√m` and like surds are combined (`√8 + √2` gives `3√2`), but unlike surds (`√3 + √2`) are not combined, denominators are not rationalised (`1/√2`), and only square roots are simplified (not cube roots). Rational expressions are cancelled only for polynomials in one variable.
 - On a narrow terminal a wide matrix is shown in blocks of columns (`Columns 1-4`, `Columns 5-8`) and a long input is broken after the commas of its arguments. Other very long expressions in the working are not broken and can scroll sideways.
 - Input is limited to 4000 symbols and 100 levels of nesting; exact powers and factorials above a fixed bound are refused rather than computed.
-- Units come from a fixed table. `degC`/`degF` support direct conversion only.
+- Built-in units and formulas come from fixed tables, extended by your own definitions (below). `degC`/`degF` support direct conversion only, and a custom unit cannot be a temperature scale.
 - Physics and geometry use a fixed formula table; statistics are descriptive only.
 
 ## Development

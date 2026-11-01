@@ -4,6 +4,7 @@ pub mod auto;
 pub mod cli;
 pub mod command;
 pub mod config;
+pub mod definitions;
 pub mod engine;
 pub mod error;
 pub mod expr;

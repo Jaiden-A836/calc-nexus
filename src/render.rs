@@ -394,6 +394,10 @@ impl Renderer {
                     "results are simplified to m/s^2, N, J, W ...",
                 ),
                 row("100 degC to degF", "temperature scales convert directly"),
+                row(
+                    "/unit furlong = 201.168 m",
+                    "define your own unit (saved); /unit remove furlong",
+                ),
                 row("dim(5 km / 2 h)", "dimensional analysis: velocity, L T^-1"),
                 row(
                     "5 m + 3 s",

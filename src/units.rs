@@ -1,8 +1,10 @@
 //! Units, dimensions and exact unit conversion.
 
+use std::sync::RwLock;
+
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Zero};
+use num_traits::{One, ToPrimitive, Zero};
 
 use crate::error::EvalError;
 
@@ -178,8 +180,105 @@ pub static UNITS: &[UnitDef] = &[
 /// Units that name a coherent derived dimension, in preference order.
 const DERIVED: [&str; 8] = ["N", "J", "W", "Pa", "V", "ohm", "C", "F"];
 
+/// Units defined by the user (in `definitions.toml` or with `/unit`). They live for the rest of
+/// the program: a value may still refer to a unit after it is removed, so definitions are
+/// leaked rather than freed. The number of definitions is bounded by what the user writes.
+static USER_UNITS: RwLock<Vec<&'static UnitDef>> = RwLock::new(Vec::new());
+
 pub fn lookup(name: &str) -> Option<&'static UnitDef> {
-    UNITS.iter().find(|d| d.names.contains(&name))
+    UNITS.iter().find(|d| d.names.contains(&name)).or_else(|| {
+        USER_UNITS
+            .read()
+            .ok()?
+            .iter()
+            .copied()
+            .find(|d| d.names.contains(&name))
+    })
+}
+
+/// Every known unit: the built-in table, then the user's definitions.
+pub fn all() -> Vec<&'static UnitDef> {
+    let mut out: Vec<&'static UnitDef> = UNITS.iter().collect();
+    out.extend(user_units());
+    out
+}
+
+/// The units the user defined.
+pub fn user_units() -> Vec<&'static UnitDef> {
+    USER_UNITS.read().map(|u| u.clone()).unwrap_or_default()
+}
+
+/// True when `name` is a legal new unit name: letters (and `_`, `µ`, `°`, `Ω`) only.
+fn valid_unit_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 24
+        && name
+            .chars()
+            .all(|c| c.is_alphabetic() || matches!(c, '_' | '°'))
+}
+
+/// Defines a unit equal to `factor` of the coherent SI unit of dimension `dim`.
+/// The first name is the symbol shown in answers.
+pub fn define_unit(
+    names: &[String],
+    dim: Dim,
+    factor: &BigRational,
+    reserved: &dyn Fn(&str) -> bool,
+) -> Result<&'static UnitDef, String> {
+    let Some(first) = names.first() else {
+        return Err("a unit needs at least one name".into());
+    };
+    for name in names {
+        if !valid_unit_name(name) {
+            return Err(format!(
+                "`{name}` is not a valid unit name (use letters only, up to 24 characters)"
+            ));
+        }
+        if lookup(name).is_some() {
+            return Err(format!("`{name}` is already a unit"));
+        }
+        if reserved(name) {
+            return Err(format!(
+                "`{name}` is already used as a function, command or keyword"
+            ));
+        }
+    }
+    let to_i128 = |n: &BigInt| {
+        n.to_i128()
+            .ok_or_else(|| format!("the size of `{first}` is too large or too precise to store"))
+    };
+    if factor <= &BigRational::zero() {
+        return Err("a unit must be a positive amount".into());
+    }
+    let leaked: Vec<&'static str> = names
+        .iter()
+        .map(|n| &*Box::leak(n.clone().into_boxed_str()))
+        .collect();
+    let def: &'static UnitDef = Box::leak(Box::new(UnitDef {
+        names: Box::leak(leaked.into_boxed_slice()),
+        dim,
+        num: to_i128(factor.numer())?,
+        den: to_i128(factor.denom())?,
+        offset: None,
+    }));
+    USER_UNITS
+        .write()
+        .map_err(|_| "the unit table is unavailable".to_string())?
+        .push(def);
+    Ok(def)
+}
+
+/// Forgets a user-defined unit; built-in units cannot be removed. Returns whether it existed.
+pub fn remove_user_unit(name: &str) -> Result<bool, String> {
+    if UNITS.iter().any(|d| d.names.contains(&name)) {
+        return Err(format!("`{name}` is a built-in unit and cannot be removed"));
+    }
+    let mut units = USER_UNITS
+        .write()
+        .map_err(|_| "the unit table is unavailable".to_string())?;
+    let before = units.len();
+    units.retain(|d| !d.names.contains(&name));
+    Ok(units.len() != before)
 }
 
 fn base_def(index: usize) -> &'static UnitDef {

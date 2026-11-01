@@ -11,7 +11,16 @@ pub enum HistoryArg {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnitArg {
+    /// `/unit furlong, furlongs = 201.168 m`
+    Define { names: Vec<String>, value: String },
+    /// `/unit remove furlong`
+    Remove(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    Unit(UnitArg),
     /// `/help [topic]`
     Help(Option<String>),
     Quit,
@@ -31,7 +40,7 @@ pub enum Command {
     History(HistoryArg),
 }
 
-pub const COMMAND_NAMES: [&str; 16] = [
+pub const COMMAND_NAMES: [&str; 17] = [
     "help",
     "mode",
     "auto",
@@ -44,6 +53,7 @@ pub const COMMAND_NAMES: [&str; 16] = [
     "history",
     "vars",
     "units",
+    "unit",
     "formulas",
     "clear",
     "exit",
@@ -89,9 +99,43 @@ fn closest_command(typed: &str) -> Option<&'static str> {
         })
 }
 
+fn parse_unit(rest: &str) -> Result<Command, String> {
+    if let Some(name) = rest.strip_prefix("remove ").map(str::trim) {
+        return if name.is_empty() || name.contains(char::is_whitespace) {
+            Err("/unit remove expects one unit name".into())
+        } else {
+            Ok(Command::Unit(UnitArg::Remove(name.to_string())))
+        };
+    }
+    let Some((left, value)) = rest.split_once('=') else {
+        return Err("/unit expects names and a value: /unit furlong = 201.168 m".into());
+    };
+    let names: Vec<String> = left
+        .split(',')
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let value = value.trim();
+    if names.is_empty() || value.is_empty() {
+        return Err("/unit expects names and a value: /unit furlong = 201.168 m".into());
+    }
+    Ok(Command::Unit(UnitArg::Define {
+        names,
+        value: value.to_string(),
+    }))
+}
+
 /// Parses a line beginning with `/`. Errors are user-facing messages.
 pub fn parse_command(line: &str) -> Result<Command, String> {
     let body = line.trim().trim_start_matches('/');
+    if let Some(rest) = body.strip_prefix("unit ").map(str::trim) {
+        return parse_unit(rest);
+    }
+    if body.trim() == "unit" {
+        return Err(
+            "/unit defines a unit: /unit furlong = 201.168 m, or /unit remove furlong".into(),
+        );
+    }
     let mut parts = body.split_whitespace();
     let name = parts.next().unwrap_or("").to_ascii_lowercase();
     let arg = parts.next();

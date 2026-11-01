@@ -56,6 +56,22 @@ fn rational(n: i64, d: i64) -> BigRational {
     BigRational::new(n.into(), d.into())
 }
 
+/// The scalar and unit of `value`, rewritten in SI base units when the unit's exponents do not
+/// divide by `n` (so `sqrt` of `m^3*kg/(s^2*N)` works: that is `m^2`).
+fn root_operand(value: &Value, n: i32) -> (Scalar, Option<Unit>) {
+    match &value.unit {
+        Some(u) if !u.is_offset_scale() && !u.terms().iter().all(|(_, e)| e % n == 0) => {
+            let factor = u.factor();
+            let scalar = match &value.scalar {
+                Scalar::Exact(x) => Scalar::Exact(x * &factor),
+                Scalar::Approx(f) => Scalar::Approx(f * crate::value::ratio_to_f64(&factor)),
+            };
+            (scalar, Some(Unit::si_base(&u.dim())))
+        }
+        _ => (value.scalar.clone(), value.unit.clone()),
+    }
+}
+
 /// Takes an exact `n`th root of a unit, if every exponent allows it.
 fn unit_root(unit: &Unit, n: i32) -> Result<Unit, EvalError> {
     if unit.terms().iter().all(|(_, e)| e % n == 0) {
@@ -94,7 +110,8 @@ pub fn exact(
                 "cbrt" => 3,
                 _ => root_index(&args[1])?,
             };
-            let Scalar::Exact(x) = &a.scalar else {
+            let (scalar, base_unit) = root_operand(a, n as i32);
+            let Scalar::Exact(x) = &scalar else {
                 return Ok(None);
             };
             if x.is_negative() && n % 2 == 0 {
@@ -102,8 +119,7 @@ pub fn exact(
                     "even root of a negative number is not a real number".into(),
                 ));
             }
-            let unit = a
-                .unit
+            let unit = base_unit
                 .as_ref()
                 .map(|u| unit_root(u, n as i32))
                 .transpose()?;
@@ -479,12 +495,17 @@ pub fn float_value(name: &str, args: &[Value], angle: Angle) -> Result<Value, Ev
         "root" => Some(root_index(&args[1])? as i32),
         _ => None,
     };
-    let unit = match (n, &args[0].unit) {
-        (Some(n), Some(u)) => Some(unit_root(u, n)?),
-        (None, u) => u.clone(),
-        _ => None,
+    let (first, unit) = match (n, &args[0].unit) {
+        (Some(n), Some(_)) => {
+            let (scalar, base) = root_operand(&args[0], n);
+            let unit = base.map(|u| unit_root(&u, n)).transpose()?;
+            (scalar.to_f64(), unit)
+        }
+        (None, u) => (args[0].scalar.to_f64(), u.clone()),
+        _ => (args[0].scalar.to_f64(), None),
     };
-    let floats: Vec<f64> = args.iter().map(|a| a.scalar.to_f64()).collect();
+    let mut floats: Vec<f64> = args.iter().map(|a| a.scalar.to_f64()).collect();
+    floats[0] = first;
     Ok(Value {
         scalar: Scalar::Approx(float(name, &floats, angle)?),
         unit,

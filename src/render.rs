@@ -1348,7 +1348,9 @@ fn juxtaposable(lhs: &Expr, rhs: &Expr) -> bool {
     let (lhs, rhs) = (tail(lhs), head(rhs));
     let rhs_ok = match rhs {
         Expr::Ident(n) => single(n),
-        Expr::Call { .. } | Expr::Group(_) => true,
+        // `2sin(x)` and `3√2` read well; `3root(27, 3)` and `2log10(x)` run together.
+        Expr::Call { name, .. } => name == "sqrt" || name.chars().count() <= 3,
+        Expr::Group(_) => true,
         Expr::Binary {
             op: BinOp::Pow,
             lhs,

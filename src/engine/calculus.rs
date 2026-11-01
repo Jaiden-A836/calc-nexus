@@ -960,6 +960,11 @@ pub fn integral_command(
                 Item::Expr(evaluated.clone()),
                 "Fundamental theorem of calculus: F(upper) - F(lower)",
             ));
+            if has_singularity(f, &var, lo, hi) {
+                return Err(EvalError::Domain(
+                    "the integrand is undefined or unbounded inside the interval, so the integral is improper and cannot be evaluated by substituting the bounds".into(),
+                ));
+            }
             let reduced = reduce_arithmetic(&evaluated, &RADIANS).map_err(|e| {
                 EvalError::Domain(format!(
                     "the antiderivative cannot be evaluated at the bounds ({e}); the integral may be improper (a singularity at or inside the interval), which is not supported"
@@ -1051,6 +1056,34 @@ fn antiderivative_check(f: &Expr, big_f: &Expr, var: &str, angle: Angle) -> Veri
             Verification::Unverified("the result could not be differentiated for a check".into())
         }
     }
+}
+
+/// Looks for a point inside `[lo, hi]` where the integrand is undefined or has a pole,
+/// where the fundamental theorem of calculus would silently give a wrong value.
+fn has_singularity(f: &Expr, var: &str, lo: &Expr, hi: &Expr) -> bool {
+    const SAMPLES: usize = 4001;
+    let (Some(a), Some(b)) = (
+        float_eval(lo, &BTreeMap::new(), &RADIANS),
+        float_eval(hi, &BTreeMap::new(), &RADIANS),
+    ) else {
+        return false;
+    };
+    let (a, b) = (a.min(b), a.max(b));
+    let step = (b - a) / (SAMPLES - 1) as f64;
+    let mut values = Vec::with_capacity(SAMPLES);
+    for i in 0..SAMPLES {
+        let x = a + step * i as f64;
+        match float_eval(f, &BTreeMap::from([(var.to_string(), x)]), &RADIANS) {
+            Some(v) if v.is_finite() => values.push(v),
+            _ => return true,
+        }
+    }
+    let mut magnitudes: Vec<f64> = values.iter().map(|v| v.abs()).collect();
+    magnitudes.sort_by(f64::total_cmp);
+    let typical = magnitudes[magnitudes.len() / 2];
+    values
+        .windows(2)
+        .any(|w| w[0] * w[1] < 0.0 && w[0].abs().min(w[1].abs()) > 50.0_f64.max(50.0 * typical))
 }
 
 fn definite_check(

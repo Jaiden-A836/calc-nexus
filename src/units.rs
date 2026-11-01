@@ -354,9 +354,10 @@ pub fn convert(value: &BigRational, from: &Unit, to: &Unit) -> Result<BigRationa
 
 pub fn incompatible(action: &str, a: &Unit, b: &Unit) -> EvalError {
     EvalError::IncompatibleUnits(format!(
-        "cannot {action} {} ({}) and {} ({})",
+        "cannot {action} {} ({}) {} {} ({})",
         dim_name(&a.dim()),
         a.display(false),
+        if action == "convert" { "to" } else { "and" },
         dim_name(&b.dim()),
         b.display(false)
     ))

@@ -748,8 +748,8 @@ fn quadratic_from_zero_form(
             ));
             let (k, m) = split_square(&(q.abs().numer() * q.abs().denom()));
             notices.push(format!(
-                "Complex solutions: {var} = +/- i * {}",
-                complex_radical(&k, &m, q.abs().denom())
+                "Complex solutions: {var} = +/- {}",
+                imaginary(&k, &m, q.abs().denom())
             ));
         } else {
             let (k, m) = split_square(&(q.numer() * q.denom()));
@@ -815,9 +815,9 @@ fn quadratic_from_zero_form(
             ));
             let (k, m) = split_square(&d.abs().to_integer());
             notices.push(format!(
-                "Complex solutions: {var} = ({} +/- {} i) / {}",
+                "Complex solutions: {var} = ({} +/- {}) / {}",
                 fr(&-&br, fractions),
-                complex_radical(&k, &m, &BigInt::one()),
+                imaginary(&k, &m, &BigInt::one()),
                 fr(
                     &(BigRational::from_integer(BigInt::from(2)) * &ar),
                     fractions
@@ -899,6 +899,16 @@ fn quadratic_from_zero_form(
         }
     }
     Ok((roots, notices))
+}
+
+/// The imaginary part of a complex root: `i`, or `i * radical` (written as `radical * i`).
+fn imaginary(k: &BigInt, m: &BigInt, denom: &BigInt) -> String {
+    let radical = complex_radical(k, m, denom);
+    if radical == "1" {
+        "i".into()
+    } else {
+        format!("{radical} * i")
+    }
 }
 
 fn complex_radical(k: &BigInt, m: &BigInt, denom: &BigInt) -> String {
@@ -1043,6 +1053,16 @@ fn solve_numerically(
             "this equation uses functions or syntax that cannot be evaluated numerically".into(),
         ));
     }
+    // An expression that is undefined everywhere (such as `x/0`) has no roots to find.
+    let defined_somewhere = (0..=100)
+        .map(|i| -SCAN_RANGE + 2.0 * SCAN_RANGE * f64::from(i) / 100.0 + 0.0137)
+        .any(|x| f(x).is_some_and(f64::is_finite));
+    if !defined_somewhere {
+        return Err(EvalError::Domain(
+            "the equation is undefined for every value of the unknown (for example, it divides by zero)"
+                .into(),
+        ));
+    }
     steps.push(Step::note(
         Item::Equation(diff.clone(), Expr::int(0)),
         format!("This is not a polynomial equation, so move everything to one side and find the roots of f({var}) numerically"),
@@ -1125,9 +1145,12 @@ fn verify_roots(lhs: &Expr, rhs: &Expr, var: &str, roots: &[Root], angle: Angle)
         }
     }
     if worst < 1e-8 {
-        Verification::ApproximatelyChecked(format!(
-            "substituting the solutions leaves a residual of at most {worst:.1e}"
-        ))
+        Verification::ApproximatelyChecked(if worst == 0.0 {
+            "substituting the solutions gives a residual of 0 within floating-point precision"
+                .to_string()
+        } else {
+            format!("substituting the solutions leaves a residual of at most {worst:.1e}")
+        })
     } else {
         Verification::Failed(format!(
             "substituting a solution leaves a residual of {worst:.1e}"

@@ -101,8 +101,11 @@ fn refine(f: &dyn Fn(f64) -> Option<f64>, mut a: f64, mut b: f64) -> Option<Foun
             num(x),
             num(fx)
         ));
-        let converged = (next - x).abs() <= 1e-13 * (1.0 + x.abs()) || fx == 0.0;
-        x = next;
+        let exact = fx == 0.0;
+        let converged = exact || (next - x).abs() <= 1e-13 * (1.0 + x.abs());
+        if !exact {
+            x = next;
+        }
         if converged {
             let fx = f(x)?;
             log.push(format!("Converged: x = {}, f(x) = {}", num(x), num(fx)));

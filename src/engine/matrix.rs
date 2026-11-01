@@ -889,7 +889,16 @@ impl<'a> Matrices<'a> {
                 det
             }
         };
-        if m.rows <= LAPLACE_LIMIT {
+        // Check with the method the working did not use: elimination for the formulas
+        // (sizes 1-3), cofactor expansion for the elimination (size 4 and up).
+        if m.rows < 4 {
+            let mut scratch = Vec::new();
+            let by_elimination = Elimination::new(m.clone(), None).determinant(&mut scratch, false);
+            self.ok(
+                by_elimination == value,
+                "determinant re-computed by Gaussian elimination",
+            );
+        } else if m.rows <= LAPLACE_LIMIT {
             self.ok(
                 m.det_laplace() == value,
                 "determinant re-computed by cofactor expansion",

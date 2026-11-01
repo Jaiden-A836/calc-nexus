@@ -248,6 +248,12 @@ fn check_mode(expr: &Expr, ctx: &Context<'_>) -> Result<(), CalcError> {
                 if call {
                     return Err(EvalError::UnknownName(name.to_string()).into());
                 }
+                if expr.any(|e| matches!(e, Expr::Convert(..))) {
+                    return Err(EvalError::Unsupported(format!(
+                        "`{name}` is not a known unit, so the conversion cannot be done (see /units)"
+                    ))
+                    .into());
+                }
                 if ctx.mode < Mode::Solver {
                     return Err(restricted(
                         &format!("variables (`{name}`)"),

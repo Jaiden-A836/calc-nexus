@@ -282,3 +282,61 @@ fn unicode_output_uses_math_symbols() {
     let text = out(&mut s, "det([[1, 2], [3, 4]])");
     assert!(text.contains("−2"), "{text}");
 }
+
+// ----- Stage 4 audit regressions -------------------------------------------------
+
+#[test]
+fn improper_integrals_are_rejected_not_evaluated_to_zero() {
+    let mut s = solver();
+    for line in [
+        "integrate(1/x, x, -1, 1)",
+        "integrate(1/(x - 0.3), x, -1, 1)",
+        "integrate(tan(x), x, 0, 3)",
+    ] {
+        assert!(err(&mut s, line).contains("improper"), "{line}");
+    }
+    assert!(ans(&out(&mut s, "integrate(1/x, x, 1, 2)")).contains("ln(2)"));
+}
+
+#[test]
+fn equations_undefined_everywhere_are_errors() {
+    let mut s = solver();
+    assert!(err(&mut s, "x/0 = 1").contains("undefined"));
+}
+
+#[test]
+fn numerical_roots_land_exactly_on_sample_points() {
+    let mut s = solver();
+    assert_eq!(
+        ans(&out(&mut s, "sin(x) = 0.5")),
+        "x ~= 30  (approximation)"
+    );
+}
+
+#[test]
+fn complex_roots_are_written_plainly() {
+    let mut s = solver();
+    assert!(out(&mut s, "x^2 + 1 = 0").contains("x = +- i"));
+}
+
+#[test]
+fn determinant_check_uses_a_different_method_than_the_working() {
+    let mut s = solver();
+    let text = out(&mut s, "det([[1,2,3],[4,5,6],[7,8,10]])");
+    assert_eq!(ans(&text), "-3");
+    assert!(text.contains("Gaussian elimination"));
+}
+
+#[test]
+fn unknown_units_in_a_conversion_are_errors() {
+    let mut s = solver();
+    assert!(err(&mut s, "5 foo to m").contains("not a known unit"));
+    assert!(err(&mut s, "5 m to s").contains("length (m) to time (s)"));
+}
+
+#[test]
+fn function_names_are_not_run_into_a_leading_number() {
+    let mut s = solver();
+    let text = out(&mut s, "cbrt(27) * root(27, 3)");
+    assert!(text.contains("3 * root(27, 3)"));
+}

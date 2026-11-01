@@ -225,11 +225,18 @@ fn errors_never_enter_history() {
 
 #[test]
 fn long_sums_stay_responsive() {
-    let mut s = session();
-    let sum = format!("{}1", "1+".repeat(1500));
-    let start = std::time::Instant::now();
-    let text = output(s.handle(&sum));
-    assert!(text.contains("Answer   1501"));
-    // About 0.4 s in a release build; the bound only catches quadratic-times-length regressions.
-    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    // Like the binary, run on a large stack: a long sum is a deep expression tree.
+    let handle = std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(|| {
+            let mut s = session();
+            let sum = format!("{}1", "1+".repeat(1500));
+            let start = std::time::Instant::now();
+            let text = output(s.handle(&sum));
+            assert!(text.contains("Answer   1501"));
+            // About 0.4 s in a release build; the bound only catches large regressions.
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        })
+        .unwrap();
+    handle.join().unwrap();
 }

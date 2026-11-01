@@ -340,3 +340,61 @@ fn function_names_are_not_run_into_a_leading_number() {
     let text = out(&mut s, "cbrt(27) * root(27, 3)");
     assert!(text.contains("3 * root(27, 3)"));
 }
+
+#[test]
+fn rational_expressions_cancel_common_factors() {
+    let mut s = solver();
+    for (input, answer) in [
+        ("(x^2 - 1)/(x - 1)", "x + 1"),
+        ("(x^2 - 4)/(x^2 - x - 2)", "(x + 2) / (x + 1)"),
+        ("(2x + 4)/(x + 2)", "2"),
+        ("(x^3 - x)/x^2", "((x + 1)(x - 1)) / x"),
+        ("(x + 1)/(x^2 - 1)", "1 / (x - 1)"),
+    ] {
+        let text = out(&mut s, input);
+        assert_eq!(ans(&text), answer, "{input}");
+        assert!(text.contains("Cancel the common factor"), "{input}");
+        assert!(text.contains("cross-multiplying"), "{input}");
+        assert!(text.contains("undefined where"), "{input}");
+    }
+    // Nothing shared: the ordinary simplifier handles it.
+    assert!(!out(&mut s, "(x + 1)/(x + 2)").contains("Cancel the common factor"));
+}
+
+fn scientific() -> Session {
+    let mut s = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    s.handle("/mode scientific");
+    s
+}
+
+#[test]
+fn square_roots_keep_exact_surd_form() {
+    let mut s = scientific();
+    for (input, exact) in [
+        ("sqrt(8)", "2sqrt(2)"),
+        ("sqrt(12) + sqrt(3)", "3sqrt(3)"),
+        ("sqrt(18) * 2", "6sqrt(2)"),
+        ("sqrt(50) / 5", "sqrt(2)"),
+        ("sqrt(8) - sqrt(2)", "sqrt(2)"),
+        ("sqrt(1/2)", "(1/2)sqrt(2)"),
+    ] {
+        let text = out(&mut s, input);
+        assert!(ans(&text).starts_with(exact), "{input}: {}", ans(&text));
+        assert!(text.contains("(exact)"), "{input}");
+    }
+    for (input, value) in [
+        ("sqrt(2)^2", "2"),
+        ("sqrt(2) * sqrt(2)", "2"),
+        ("sqrt(8) * sqrt(2)", "4"),
+        ("sqrt(8) / sqrt(2)", "2"),
+    ] {
+        assert_eq!(
+            ans(&out(&mut s, input)).lines().next(),
+            Some(value),
+            "{input}"
+        );
+    }
+    // Unlike surds are approximated and labelled, not combined.
+    let text = out(&mut s, "sqrt(3) + sqrt(2)");
+    assert!(text.contains("approximation"));
+}

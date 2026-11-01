@@ -9,7 +9,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::config::Angle;
 use crate::error::EvalError;
-use crate::expr::Expr;
+use crate::expr::{BinOp, Expr};
 use crate::render::{expr_text, rational_text};
 use crate::solution::{Answer, Item, Layout, Op, Solution, Step, Verification};
 use crate::verify::{close, float_eval};
@@ -175,6 +175,9 @@ pub fn verify_equivalent(original: &Expr, result: &Expr, angle: Angle) -> Verifi
 }
 
 pub fn simplify_command(arg: &Expr, expand: bool, fractions: bool, angle: Angle) -> SolveResult {
+    if !expand && let Some(cancelled) = cancel_common_factors(arg, fractions, angle) {
+        return Ok(cancelled);
+    }
     let rules = Rules { expand, fractions };
     let mut steps = Vec::new();
     let last = push_rewrites(&mut steps, arg, rules, &Item::Expr, "");
@@ -197,6 +200,165 @@ pub fn simplify_command(arg: &Expr, expand: bool, fractions: bool, angle: Angle)
             .push("Use expand(...) to multiply out the remaining parentheses.".into());
     }
     Ok(solution)
+}
+
+/// `numerator / denominator` of polynomials in one variable: factor both and cancel the
+/// factors they share. `None` when the input is not such a fraction or nothing cancels.
+fn cancel_common_factors(arg: &Expr, fractions: bool, angle: Angle) -> Option<Solution> {
+    fn strip(e: &Expr) -> &Expr {
+        match e {
+            Expr::Group(inner) => strip(inner),
+            other => other,
+        }
+    }
+    let Expr::Binary {
+        op: BinOp::Div,
+        lhs,
+        rhs,
+    } = strip(arg)
+    else {
+        return None;
+    };
+    let (num, den) = (Poly::from_expr(lhs)?, Poly::from_expr(rhs)?);
+    let mut vars = num.variables();
+    vars.extend(den.variables());
+    vars.sort();
+    vars.dedup();
+    let [var] = vars.as_slice() else {
+        return None;
+    };
+    if num.is_zero() || den.degree_in(var) == 0 {
+        return None;
+    }
+    let mut scratch = Vec::new();
+    let mut fnum = factor_polynomial(&mut scratch, &num, var, fractions).ok()?;
+    let mut fden = factor_polynomial(&mut scratch, &den, var, fractions).ok()?;
+
+    // The factors both sides share, as (factor, how many times).
+    let mut cancelled: Vec<(Expr, Option<Expr>)> = Vec::new(); // (factor, point where it is zero)
+    let shared_x = fnum.x_power.min(fden.x_power);
+    if shared_x > 0 {
+        cancelled.push((Expr::var(var), Some(Expr::int(0))));
+    }
+    fnum.x_power -= shared_x;
+    fden.x_power -= shared_x;
+    for (p, num_mult) in &mut fnum.factors {
+        if let Some((_, den_mult)) = fden.factors.iter_mut().find(|(q, _)| q == p) {
+            let k = (*num_mult).min(*den_mult);
+            *num_mult -= k;
+            *den_mult -= k;
+            let factor = p.to_expr(Some(var));
+            let zero = match p.coefficients(var).as_deref() {
+                Some([c0, c1]) => Some(Expr::Num(-c0 / c1)),
+                _ => None,
+            };
+            cancelled.push((factor, zero));
+        }
+    }
+    if cancelled.is_empty() {
+        return None;
+    }
+    fnum.factors.retain(|(_, m)| *m > 0);
+    fden.factors.retain(|(_, m)| *m > 0);
+    // Fold the numeric parts into one constant on top.
+    let (cn, cd) = (fnum.constant.clone(), fden.constant.clone());
+    let ratio = cn / cd;
+    let (mut top, mut bottom) = (fnum.clone(), fden.clone());
+    top.constant = ratio;
+    bottom.constant = BigRational::one();
+
+    let full_num = factor_polynomial(&mut Vec::new(), &num, var, fractions).ok()?;
+    let full_den = factor_polynomial(&mut Vec::new(), &den, var, fractions).ok()?;
+    let (num_text, den_text) = (
+        product_expr(&full_num, var, true),
+        product_expr(&full_den, var, true),
+    );
+    let mut steps = vec![
+        Step::note(
+            Item::Equation(lhs.as_ref().clone(), num_text.clone()),
+            "Factor the numerator",
+        ),
+        Step::note(
+            Item::Equation(rhs.as_ref().clone(), den_text.clone()),
+            "Factor the denominator",
+        ),
+        Step::note(
+            Item::Expr(Expr::binary(
+                BinOp::Div,
+                Expr::group(num_text),
+                Expr::group(den_text),
+            )),
+            "Write the fraction with both parts factored",
+        ),
+    ];
+    let names: Vec<String> = cancelled
+        .iter()
+        .map(|(f, _)| expr_text(&Expr::group(f.clone()), fractions))
+        .collect();
+    let top_expr = product_expr(&top, var, true);
+    let bottom_expr = product_expr(&bottom, var, true);
+    // Independent exact check: a/b = c/d exactly when a*d = c*b.
+    let exact = match (Poly::from_expr(&top_expr), Poly::from_expr(&bottom_expr)) {
+        (Some(c), Some(d)) => Some(num.mul(&d) == c.mul(&den)),
+        _ => None,
+    };
+    let bottom_empty = bottom.x_power == 0 && bottom.factors.is_empty();
+    let result = if bottom_empty {
+        top_expr
+    } else {
+        Expr::binary(
+            BinOp::Div,
+            wrap_product(top_expr),
+            wrap_product(bottom_expr),
+        )
+    };
+    steps.push(Step::note(
+        Item::Expr(result.clone()),
+        format!("Cancel the common factor {}", names.join(" and ")),
+    ));
+    let verification = match exact {
+        Some(true) => Verification::Verified(
+            "cross-multiplying gives identical polynomials: numerator × new denominator = new numerator × denominator"
+                .into(),
+        ),
+        Some(false) => {
+            Verification::Failed("the simplified fraction is not equal to the original".into())
+        }
+        None => verify_equivalent(arg, &result, angle),
+    };
+    let mut solution = steps_solution(
+        "Simplify",
+        Item::Expr(arg.clone()),
+        steps,
+        Answer::Items(vec![Item::Expr(result)]),
+        verification,
+        fractions,
+    );
+    let points: Vec<String> = cancelled
+        .iter()
+        .map(|(f, zero)| match zero {
+            None => format!("{} = 0", expr_text(f, fractions)),
+            Some(point) => format!("{var} = {}", expr_text(point, fractions)),
+        })
+        .collect();
+    solution.notices.push(format!(
+        "The result equals the original everywhere the original is defined; the original is undefined where {}.",
+        points.join(" or ")
+    ));
+    Some(solution)
+}
+
+/// Parenthesises a part of a fraction unless it is a single number, name or power.
+fn wrap_product(e: Expr) -> Expr {
+    match e {
+        Expr::Num(_) | Expr::Ident(_) => e,
+        Expr::Binary {
+            op: BinOp::Pow,
+            ref lhs,
+            ..
+        } if matches!(**lhs, Expr::Ident(_) | Expr::Group(_)) => e,
+        other => Expr::group(other),
+    }
 }
 
 // ----- factoring -----------------------------------------------------------

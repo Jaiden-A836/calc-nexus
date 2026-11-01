@@ -423,7 +423,7 @@ fn reduce_call(name: &str, args: &[Expr], env: &Env) -> Result<Reduce, EvalError
                 why,
             },
         ),
-        None => Reduce::Stuck,
+        None => simplify_surd(name, &values).unwrap_or(Reduce::Stuck),
     })
 }
 
@@ -560,6 +560,45 @@ fn stuck_identity(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Reduce> {
             Some(done(lhs.clone(), note("Multiplying by 1 changes nothing")))
         }
         BinOp::Div if is(rhs, 1) => Some(done(lhs.clone(), note("Dividing by 1 changes nothing"))),
+        BinOp::Pow if let (Some(a), Expr::Num(n)) = (sqrt_radicand(lhs), strip_group(rhs)) => {
+            // (sqrt a)^n = a^(n/2), keeping one sqrt a when n is odd.
+            let n = n.is_integer().then(|| n.to_integer())?;
+            let n = usize::try_from(n).ok().filter(|n| (2..=1000).contains(n))?;
+            let power = num_traits::pow::pow(a.clone(), n / 2);
+            let text = |r: &BigRational| crate::render::rational_text(r, true);
+            let (value, how) = if n % 2 == 0 {
+                (
+                    Expr::Num(power.clone()),
+                    format!(
+                        "(√{})^{n} = {}^{} = {}",
+                        text(&a),
+                        text(&a),
+                        n / 2,
+                        text(&power)
+                    ),
+                )
+            } else {
+                (
+                    Expr::times(
+                        Expr::Num(power.clone()),
+                        Expr::call("sqrt", vec![Expr::Num(a.clone())]),
+                    ),
+                    format!(
+                        "(√{})^{n} = {}^{} x √{}",
+                        text(&a),
+                        text(&a),
+                        n / 2,
+                        text(&a)
+                    ),
+                )
+            };
+            Some(done(value, Op::Note(how.replace(" x ", " × "))))
+        }
+        BinOp::Mul | BinOp::Div | BinOp::Add | BinOp::Sub
+            if let Some(step) = surd_arithmetic(op, lhs, rhs) =>
+        {
+            Some(step)
+        }
         BinOp::Add if is(lhs, 0) => Some(done(rhs.clone(), note("Adding 0 changes nothing"))),
         BinOp::Add | BinOp::Sub if is(rhs, 0) => Some(done(
             lhs.clone(),
@@ -567,6 +606,191 @@ fn stuck_identity(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Reduce> {
         )),
         _ => None,
     }
+}
+
+fn strip_group(e: &Expr) -> &Expr {
+    match e {
+        Expr::Group(inner) => strip_group(inner),
+        other => other,
+    }
+}
+
+/// `(coefficient, radicand)` for `k * sqrt(m)` or `sqrt(m)` with positive rational `m`.
+fn surd_parts(e: &Expr) -> Option<(BigRational, BigRational)> {
+    if let Some(m) = sqrt_radicand(e) {
+        return Some((BigRational::one(), m));
+    }
+    match strip_group(e) {
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => match (strip_group(lhs), sqrt_radicand(rhs)) {
+            (Expr::Num(k), Some(m)) => Some((k.clone(), m)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn surd_expr(coefficient: BigRational, radicand: BigRational) -> Expr {
+    let root = Expr::call("sqrt", vec![Expr::Num(radicand)]);
+    if coefficient.is_zero() {
+        Expr::int(0)
+    } else if coefficient.is_one() {
+        root
+    } else {
+        Expr::times(Expr::Num(coefficient), root)
+    }
+}
+
+/// Arithmetic on surds with the same radicand, and on a surd and a plain number:
+/// `3√2 × 2 = 6√2`, `5√2 ÷ 5 = √2`, `2√3 + √3 = 3√3`, `√2 × √2 = 2`.
+fn surd_arithmetic(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Reduce> {
+    let text = |r: &BigRational| crate::render::rational_text(r, true);
+    let number = |e: &Expr| match strip_group(e) {
+        Expr::Num(n) => Some(n.clone()),
+        _ => None,
+    };
+    let note = |how: String| Op::Note(how);
+    // `3 × √2` is already in its simplest form.
+    if op == BinOp::Mul && matches!(strip_group(lhs), Expr::Num(_)) && sqrt_radicand(rhs).is_some()
+    {
+        return None;
+    }
+    match (surd_parts(lhs), surd_parts(rhs), number(lhs), number(rhs)) {
+        (Some((k, m)), None, _, Some(c)) if op == BinOp::Mul => Some(done(
+            surd_expr(&k * &c, m.clone()),
+            note(format!(
+                "Multiply the number in front of √{}: {} × {} = {}",
+                text(&m),
+                text(&k),
+                text(&c),
+                text(&(&k * &c))
+            )),
+        )),
+        (None, Some((k, m)), Some(c), _) if op == BinOp::Mul => Some(done(
+            surd_expr(&k * &c, m.clone()),
+            note(format!(
+                "Multiply the number in front of √{}: {} × {} = {}",
+                text(&m),
+                text(&c),
+                text(&k),
+                text(&(&k * &c))
+            )),
+        )),
+        (Some((k, m)), None, _, Some(c)) if op == BinOp::Div && !c.is_zero() => Some(done(
+            surd_expr(&k / &c, m.clone()),
+            note(format!(
+                "Divide the number in front of √{}: {} ÷ {} = {}",
+                text(&m),
+                text(&k),
+                text(&c),
+                text(&(&k / &c))
+            )),
+        )),
+        (Some((k1, m1)), Some((k2, m2)), _, _) if m1 == m2 => match op {
+            BinOp::Mul => {
+                let value = &k1 * &k2 * &m1;
+                Some(done(
+                    Expr::Num(value.clone()),
+                    note(format!(
+                        "√{m} × √{m} = {m}, so the product is {} × {} × {m} = {}",
+                        text(&k1),
+                        text(&k2),
+                        text(&value),
+                        m = text(&m1)
+                    )),
+                ))
+            }
+            BinOp::Add | BinOp::Sub => {
+                let k = if op == BinOp::Add {
+                    &k1 + &k2
+                } else {
+                    &k1 - &k2
+                };
+                Some(done(
+                    surd_expr(k.clone(), m1.clone()),
+                    note(format!(
+                        "Like surds: ({} {} {})√{} = {}√{}",
+                        text(&k1),
+                        if op == BinOp::Add { "+" } else { "−" },
+                        text(&k2),
+                        text(&m1),
+                        text(&k),
+                        text(&m1)
+                    )),
+                ))
+            }
+            BinOp::Div if !k2.is_zero() => Some(done(
+                Expr::Num(&k1 / &k2),
+                note(format!(
+                    "√{} ÷ √{} = 1, so the quotient is {} ÷ {}",
+                    text(&m1),
+                    text(&m1),
+                    text(&k1),
+                    text(&k2)
+                )),
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `a` for an irrational atom `sqrt(a)` with a positive rational `a`.
+fn sqrt_radicand(e: &Expr) -> Option<BigRational> {
+    match strip_group(e) {
+        Expr::Call { name, args } if name == "sqrt" && args.len() == 1 => {
+            match strip_group(&args[0]) {
+                Expr::Num(a) if a.is_positive() => Some(a.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `sqrt(n)` of a rational that is not a perfect square, rewritten as `k * sqrt(m)` with the
+/// square factors taken out (`sqrt(8) = 2 * sqrt(2)`, `sqrt(1/2) = 1/2 * sqrt(2)`).
+fn simplify_surd(name: &str, args: &[Value]) -> Option<Reduce> {
+    if name != "sqrt" || args.len() != 1 || args[0].unit.is_some() {
+        return None;
+    }
+    let Scalar::Exact(x) = &args[0].scalar else {
+        return None;
+    };
+    if !x.is_positive() {
+        return None;
+    }
+    let (p, q) = (x.numer(), x.denom());
+    let (k, m) = super::equation::split_square(&(p * q));
+    if m.is_one() || (k.is_one() && q.is_one()) {
+        return None;
+    }
+    let coefficient = BigRational::new(k.clone(), q.clone());
+    let text = crate::render::rational_text;
+    let how = if q.is_one() {
+        format!(
+            "√{x_text} has the square factor {k}^2, so √{x_text} = {k} × √{m}",
+            x_text = text(x, true)
+        )
+    } else {
+        format!(
+            "√{} = √({} × {}) ÷ {q} = {} × √{m}",
+            text(x, true),
+            p,
+            q,
+            text(&coefficient, true)
+        )
+    };
+    let root = Expr::call("sqrt", vec![Expr::Num(BigRational::from_integer(m))]);
+    let next = if coefficient.is_one() {
+        root
+    } else {
+        Expr::times(Expr::Num(coefficient), root)
+    };
+    Some(done(next, Op::Note(how)))
 }
 
 /// Replaces the leftmost remaining irrational atom with its floating-point value.

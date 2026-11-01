@@ -324,6 +324,10 @@ impl Renderer {
                     "exact for special angles (see /angle)",
                 ),
                 row(
+                    "(3+4i)(1-2i)  sqrt(-4)  abs(3+4i)",
+                    "complex numbers: exact a + bi, conj re im arg",
+                ),
+                row(
                     "asin  acos  atan  sinh  cosh  tanh",
                     "inverse and hyperbolic functions",
                 ),
@@ -1428,6 +1432,10 @@ fn juxtaposable(lhs: &Expr, rhs: &Expr) -> bool {
         }
     }
     let (lhs, rhs) = (tail(lhs), head(rhs));
+    // `3.14i`: an approximate imaginary part is written like an exact one.
+    if matches!(lhs, Expr::Approx(_)) && matches!(rhs, Expr::Ident(n) if n == "i") {
+        return true;
+    }
     let rhs_ok = match rhs {
         Expr::Ident(n) => single(n),
         // `2sin(x)` and `3√2` read well; `3root(27, 3)` and `2log10(x)` run together.

@@ -538,3 +538,75 @@ fn eigenvalues_and_eigenvectors() {
     assert!(numeric.contains("add up to the trace"));
     assert!(err(&mut s, "eigenvalues([[1,2,3],[4,5,6]])").contains("square"));
 }
+
+fn complex_answer(s: &mut Session, input: &str) -> String {
+    ans(&out(s, input)).lines().next().unwrap_or("").to_string()
+}
+
+#[test]
+fn complex_arithmetic_is_exact() {
+    let mut s = scientific();
+    for (input, answer) in [
+        ("(3 + 4i)(1 - 2i)", "11 - 2i"),
+        ("(3 + 4i)/(1 - 2i)", "-1 + 2i"),
+        ("(3 + 4i) + (1 - 2i)", "4 + 2i"),
+        ("(3 + 4i) - (1 - 2i)", "2 + 6i"),
+        ("i^2", "-1"),
+        ("i^7", "-i"),
+        ("i^100", "1"),
+        ("(1 + i)^8", "16"),
+        ("(1 + 2i)^-2", "-3/25 - (4/25)i"),
+        ("1/i", "-i"),
+        ("abs(3 + 4i)", "5"),
+        ("conj(2 - 3i)", "2 + 3i"),
+        ("re(2 + 5i)", "2"),
+        ("im(2 + 5i)", "5"),
+        ("sqrt(-4)", "2i"),
+        ("sqrt(3 + 4i)", "2 + i"),
+        ("sqrt(-3 - 4i)", "1 - 2i"),
+        ("2(1 + i)(1 - i)", "4"),
+    ] {
+        assert_eq!(complex_answer(&mut s, input), answer, "{input}");
+        assert!(out(&mut s, input).contains("verified"), "{input}");
+    }
+}
+
+#[test]
+fn complex_functions_are_approximate_and_labelled() {
+    let mut s = scientific();
+    let text = out(&mut s, "e^(i*pi)");
+    assert!(ans(&text).contains("-1"), "{}", ans(&text));
+    assert!(text.contains("approximation"));
+    assert!(text.contains("approximately checked"));
+    let log = out(&mut s, "ln(-1)");
+    assert!(ans(&log).starts_with("3.14159265"), "{}", ans(&log));
+    assert!(log.contains("worked out with complex numbers"));
+    assert!(complex_answer(&mut s, "arg(1 + i)").contains("45"));
+}
+
+#[test]
+fn complex_numbers_report_polar_form_and_limits() {
+    let mut s = scientific();
+    assert!(out(&mut s, "3 + 4i").contains("modulus 5"));
+    assert!(err(&mut s, "x + i").contains("unknown"));
+    assert!(err(&mut s, "(1 + i)/0").contains("division by zero"));
+    assert!(err(&mut s, "0^i").contains("zero raised"));
+    assert!(err(&mut s, "solve(x + i = 0)").contains("not supported yet"));
+    let mut simple = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    assert!(err(&mut simple, "3 + 4i").contains("Scientific mode"));
+    let mut off = scientific();
+    off.handle("/auto off");
+    assert!(err(&mut off, "sqrt(-4)").contains("complex numbers"));
+}
+
+#[test]
+fn complex_quadratic_roots_are_simplified() {
+    let mut s = solver();
+    let text = out(&mut s, "x^2 + 2x + 5 = 0");
+    assert!(text.contains("Complex solutions: x = -1 +- 2i"), "{text}");
+    let eig = out(&mut s, "eigenvalues([[0,-1],[1,0]])");
+    assert!(
+        eig.contains("Complex solutions: lambda = +- i") || eig.contains("λ = +- i"),
+        "{eig}"
+    );
+}

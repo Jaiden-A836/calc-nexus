@@ -64,7 +64,7 @@ pub fn is_constant(name: &str) -> bool {
 const SCIENTIFIC_FUNCTIONS: &[&str] = &[
     "sqrt", "cbrt", "root", "abs", "exp", "ln", "log", "log2", "log10", "sin", "cos", "tan",
     "asin", "acos", "atan", "sinh", "cosh", "tanh", "fact", "floor", "ceil", "round", "min", "max",
-    "rad", "deg", "pi", "e",
+    "rad", "deg", "pi", "e", "conj", "re", "im", "arg",
 ];
 
 /// Commands that are worked out by a Solver engine rather than the arithmetic reducer.

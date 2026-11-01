@@ -6,7 +6,9 @@
 //! 1. shorthand syntax: `20% of 50` and implicit multiplication `2(3 + 4)`
 //!    (enabled in the parser via `ParseOptions::shorthand`);
 //! 2. relative percentages: `200 + 10%` means `200 + (10% of 200)`;
-//! 3. mode suggestions when input needs a higher mode.
+//! 3. mode suggestions when input needs a higher mode;
+//! 4. a calculation with no real value (`sqrt(-4)`) is retried with complex numbers, and the
+//!    result says so.
 //!
 //! With Auto OFF, `%` always means "divide by 100", shorthand syntax is a
 //! syntax error, and no suggestions are made. Every rewrite Auto performs is
@@ -27,6 +29,13 @@ pub fn suggest_mode(error: &CalcError) -> Option<Mode> {
 /// With Auto off, shorthand such as `2x` or `20% of 50` is a syntax error. If Auto would
 /// have understood the input, say so instead of leaving the user guessing.
 pub fn explain_when_off(input: &str, error: &CalcError) -> Option<String> {
+    if matches!(error, CalcError::Eval(EvalError::Domain(_)))
+        && ["sqrt", "ln", "log", "root", "^"]
+            .iter()
+            .any(|f| input.contains(f))
+    {
+        return Some("This has no real value. With Auto on it is retried with complex numbers (or write it with the imaginary unit i, such as 2i).".to_string());
+    }
     if !matches!(error, CalcError::Parse(_)) {
         return None;
     }

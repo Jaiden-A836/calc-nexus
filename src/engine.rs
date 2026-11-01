@@ -9,6 +9,7 @@ pub mod algebra;
 pub mod arithmetic;
 pub mod calculus;
 pub mod commands;
+pub mod complex;
 pub mod eigen;
 pub mod equation;
 pub mod formulas;
@@ -124,7 +125,36 @@ fn uses_stored_values(expr: &Expr, ctx: &Context<'_>) -> bool {
     })
 }
 
+/// Solves one line of input. A calculation with no real value (`sqrt(-4)`, `ln(-1)`) is retried
+/// with complex numbers when Auto is on.
 pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
+    match solve_real(input, ctx) {
+        Err(CalcError::Eval(EvalError::Domain(message)))
+            if ctx.auto && ctx.mode >= Mode::Scientific =>
+        {
+            let retried = parse_input(input, &ctx).ok().and_then(|expr| {
+                let fractions = prefers_fractions(input, &expr);
+                complex::evaluate(&expr, ctx.angle, fractions).ok()
+            });
+            match retried {
+                Some(mut solution) => {
+                    solution.notices.insert(
+                        0,
+                        format!("Auto: {message}, so this was worked out with complex numbers."),
+                    );
+                    Ok(Outcome {
+                        solution,
+                        assignment: None,
+                    })
+                }
+                None => Err(CalcError::Eval(EvalError::Domain(message))),
+            }
+        }
+        other => other,
+    }
+}
+
+fn solve_real(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
     let expr = parse_input(input, &ctx)?;
     let fractions = prefers_fractions(input, &expr);
     let plain = |solution| {
@@ -133,6 +163,22 @@ pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
             assignment: None,
         })
     };
+
+    // Complex numbers: the imaginary unit `i`, or a function only complex numbers have.
+    if complex::is_complex(&expr, &|name| ctx.vars.contains_key(name)) {
+        if ctx.mode < Mode::Scientific {
+            return Err(restricted("complex numbers", Mode::Scientific, ctx.mode));
+        }
+        let unsupported = matches!(expr, Expr::Eq(..) | Expr::Ineq(..))
+            || matches!(&expr, Expr::Call { name, .. } if SOLVER_COMMANDS.contains(&name.as_str()));
+        if unsupported {
+            return Err(EvalError::Unsupported(
+                "complex numbers work in plain expressions such as (1 + 2i)(3 - i); equations, matrices and commands with i are not supported yet".into(),
+            )
+            .into());
+        }
+        return plain(complex::evaluate(&expr, ctx.angle, fractions)?);
+    }
 
     // Inequalities.
     if let Expr::Ineq(l, rel, r) = &expr {

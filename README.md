@@ -63,7 +63,7 @@ calc [solver, deg]> 2(x + 3) = 14
 | Mode | What it does |
 |---|---|
 | Simple | Arithmetic, precedence, parentheses, decimals, fractions, percentages (`15% of 850`), ratios and proportions (`12:8`, `3:4 = x:20`), powers |
-| Scientific | Everything in Simple, plus roots, exponentials, logarithms, trigonometry and inverse trigonometry (degrees or radians), `pi` and `e`, factorials, scientific notation, exact special values |
+| Scientific | Everything in Simple, plus roots, exponentials, logarithms, trigonometry and inverse trigonometry (degrees or radians), `pi` and `e`, factorials, scientific notation, exact special values, complex numbers (`(3+4i)(1-2i)`, `sqrt(-4)`, `abs(3+4i)`, `conj`, `re`, `im`, `arg`, `e^(i*pi)`) |
 | Solver | Everything in Scientific, plus the disciplines below |
 
 ### Solver disciplines
@@ -149,7 +149,7 @@ Then `3 furlongs to m` and `spring(k = 200 N/m, x = 0.05 m)` work like the built
 
 Calc-Nexus covers a defined subset of each area and says so when input is outside it.
 
-- Approximate values use 64-bit floating point (about 15 significant digits), whatever the precision setting. Complex numbers are not supported; equations with no real solution report that and give the complex form as text.
+- Approximate values use 64-bit floating point (about 15 significant digits), whatever the precision setting. Complex numbers are exact `a + bi` while every operation allows it (including square roots that come out whole, such as `sqrt(3+4i) = 2+i`); roots, logarithms, exponentials and trigonometry of complex values are floating point and labelled. They work in plain expressions only: complex unknowns, equations, matrices and commands with `i` are not supported, and a quadratic with no real roots reports its complex roots as text (`x = -1 ± 2i`). With Auto on, a calculation with no real value such as `sqrt(-4)` is retried with complex numbers and says so.
 - Algebra works with rational coefficients. Equations have one unknown (several equations are solved as a linear system). Factoring finds common factors and rational roots, so a quartic such as `x^4 + 4` is reported as not fully factored. Inequalities have one unknown and a single comparison (`1 < x < 5` is written as two inequalities); polynomial ones are exact, others (`1/x > 2`, `sin(x) > 0.5`) are scanned numerically over [−50, 50] and labelled as approximations.
 - Matrices have exact rational entries (no symbolic entries) and no decompositions. Eigenvalues are limited to 8 × 8 matrices: they are exact when rational or quadratic surds and numerical otherwise; eigenvectors are given for rational eigenvalues only, and complex eigenvalues are reported as complex but not computed.
 - Integration uses a fixed set of rules (power rule, linear substitution, exp, sin, cos, tan, ln, by parts for polynomial × exp/sin/cos and `x^n ln x`); other definite integrals fall back to a clearly labelled numerical method, and improper integrals (a singularity inside the interval) are detected and reported as an error rather than evaluated. Limits use substitution, L'Hôpital's rule and degree comparison, then numerical sampling (labelled as such).

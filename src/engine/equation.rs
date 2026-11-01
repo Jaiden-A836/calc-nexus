@@ -814,14 +814,29 @@ fn quadratic_from_zero_form(
                 "Check the sign of the discriminant",
             ));
             let (k, m) = split_square(&d.abs().to_integer());
+            // x = -b/2a +/- (sqrt(-D) / 2|a|) i, with the square factors taken out of sqrt(-D)
+            let two_a = BigRational::from_integer(BigInt::from(2)) * &ar;
+            let re = -&br / &two_a;
+            let coefficient = BigRational::new(k, BigInt::one()) / two_a.abs();
+            let coefficient_text = if coefficient.is_one() {
+                String::new()
+            } else if coefficient.is_integer() {
+                fr(&coefficient, fractions)
+            } else {
+                format!("({})", fr(&coefficient, fractions))
+            };
+            let imaginary_part = if m.is_one() {
+                format!("{coefficient_text}i")
+            } else {
+                format!("{coefficient_text}sqrt({m}) i")
+            };
+            let real_part = if re.is_zero() {
+                String::new()
+            } else {
+                format!("{} ", fr(&re, fractions))
+            };
             notices.push(format!(
-                "Complex solutions: {var} = ({} +/- {}) / {}",
-                fr(&-&br, fractions),
-                imaginary(&k, &m, &BigInt::one()),
-                fr(
-                    &(BigRational::from_integer(BigInt::from(2)) * &ar),
-                    fractions
-                )
+                "Complex solutions: {var} = {real_part}+/- {imaginary_part}"
             ));
         } else {
             let (k, m) = split_square(&d.to_integer());

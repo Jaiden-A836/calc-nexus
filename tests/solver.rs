@@ -219,6 +219,7 @@ fn auto_controls_convenience_not_capability() {
 #[test]
 fn modes_gate_capabilities_with_helpful_errors() {
     let mut s = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    s.handle("/mode simple");
     for (input, needs) in [
         ("sqrt(4)", "Scientific"),
         ("5 km to m", "Solver"),
@@ -307,10 +308,9 @@ fn equations_undefined_everywhere_are_errors() {
 #[test]
 fn numerical_roots_land_exactly_on_sample_points() {
     let mut s = solver();
-    assert_eq!(
-        ans(&out(&mut s, "sin(x) = 0.5")),
-        "x ~= 30  (approximation)"
-    );
+    assert!(out(&mut s, "sin(x) = 0.5").contains("x = 30"));
+    assert!(out(&mut s, "sin(x) = 1").contains("x = 90"));
+    assert_eq!(ans(&out(&mut s, "sqrt(x) = 3")), "x = 9");
 }
 
 #[test]
@@ -593,6 +593,7 @@ fn complex_numbers_report_polar_form_and_limits() {
     assert!(err(&mut s, "0^i").contains("zero raised"));
     assert!(err(&mut s, "solve(x + i = 0)").contains("not supported yet"));
     let mut simple = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    simple.handle("/mode simple");
     assert!(err(&mut simple, "3 + 4i").contains("Scientific mode"));
     let mut off = scientific();
     off.handle("/auto off");

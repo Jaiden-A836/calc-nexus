@@ -34,6 +34,10 @@ pub struct Session {
     definitions_path: Option<PathBuf>,
     caps: Capabilities,
     history: Vec<String>,
+    /// What `ans` stands for.
+    last: Option<String>,
+    /// Names made with `let`, and the text each stands for.
+    lets: std::collections::BTreeMap<String, String>,
     vars: Variables,
 }
 
@@ -47,6 +51,8 @@ impl Session {
             definitions_path: None,
             caps,
             history: Vec::new(),
+            last: None,
+            lets: std::collections::BTreeMap::new(),
             vars: Variables::new(),
         }
     }
@@ -163,6 +169,37 @@ impl Session {
 
     fn calculate(&mut self, line: &str) -> Reply {
         let r = self.renderer();
+        if let Some(rest) = line
+            .strip_prefix("let ")
+            .or_else(|| line.strip_prefix("Let "))
+        {
+            return self.define(rest);
+        }
+        if line.eq_ignore_ascii_case("let") {
+            return self.define("");
+        }
+        let rewritten = natural(strip_lead_in(line));
+        let line = rewritten.as_str();
+        let with_names;
+        let line = if self.lets.is_empty() {
+            line
+        } else {
+            with_names = substitute_names(line, &self.lets);
+            with_names.as_str()
+        };
+        let substituted;
+        let line = match &self.last {
+            Some(last) if mentions_ans(line) => {
+                substituted = substitute_ans(line, last);
+                substituted.as_str()
+            }
+            None if mentions_ans(line) => {
+                return Reply::Error(r.error_line(
+                    "`ans` is the previous answer, and there is none yet. Calculate something first.",
+                ));
+            }
+            _ => line,
+        };
         // A bug in an engine must cost one calculation, not the whole session.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             solve_full(line, self.context())
@@ -176,6 +213,8 @@ impl Session {
             Ok(outcome) => {
                 if let Some((name, value)) = outcome.assignment {
                     self.vars.insert(name, value);
+                } else if let Some(last) = last_result(line, &outcome.solution) {
+                    self.last = Some(last);
                 }
                 Reply::Output(r.solution(&outcome.solution, self.settings.steps))
             }
@@ -255,6 +294,20 @@ impl Session {
             Command::History(arg) => self.history_command(arg),
             Command::Unit(arg) => self.unit_command(arg),
             Command::Vars => Reply::Output(self.vars_list()),
+            Command::VarsClear => {
+                self.vars.clear();
+                self.lets.clear();
+                Reply::Output(r.notice("All stored names and matrices were forgotten."))
+            }
+            Command::Examples(topic) => match topic.as_deref() {
+                None | Some("") => Reply::Output(r.examples_overview()),
+                Some(name) => match crate::examples::find(name) {
+                    Some(t) => Reply::Output(r.examples_page(t)),
+                    None => Reply::Error(r.error_line(&format!(
+                        "no examples called `{name}`; try /examples to see the topics"
+                    ))),
+                },
+            },
             Command::Units => {
                 let rows: Vec<_> = crate::units::all()
                     .iter()
@@ -353,14 +406,17 @@ impl Session {
 
     fn vars_list(&self) -> String {
         let r = self.renderer();
-        if self.vars.is_empty() {
-            return r.notice("No stored values. Assign one with: A = [[1, 2], [3, 4]]");
+        if self.vars.is_empty() && self.lets.is_empty() {
+            return r.notice(
+                "Nothing is stored yet. Remember a value with: let m = 5 kg   (or a matrix: A = [[1, 2], [3, 4]])",
+            );
         }
-        let rows: Vec<_> = self
-            .vars
+        let mut rows: Vec<_> = self
+            .lets
             .iter()
-            .map(|(k, v)| (k.clone(), r.expr(v)))
+            .map(|(k, v)| (k.clone(), v.trim_matches(['(', ')']).to_string()))
             .collect();
+        rows.extend(self.vars.iter().map(|(k, v)| (k.clone(), r.expr(v))));
         r.list("Stored values", &rows)
     }
 
@@ -376,4 +432,264 @@ impl Session {
         }
         Reply::Output(out)
     }
+}
+
+/// The text `ans` stands for after a calculation: an exact number, or the exact irrational
+/// input such as `sqrt(2)`. Equations, matrices and other results are not remembered.
+fn last_result(line: &str, solution: &Solution) -> Option<String> {
+    use crate::solution::Answer;
+    use num_traits::Signed;
+    match &solution.answer {
+        Answer::Symbolic { .. } if !line.contains('=') && !line.contains(';') => {
+            Some(format!("({line})"))
+        }
+        Answer::Value(v) if v.unit.is_none() => v.as_rational().map(|r| {
+            if r.is_integer() && !r.is_negative() {
+                r.to_string()
+            } else {
+                format!("({r})")
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// Replaces the word `ans` with the previous answer.
+fn substitute_ans(line: &str, last: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.eq_ignore_ascii_case("ans") {
+            out.push_str(last);
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for c in line.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+fn mentions_ans(line: &str) -> bool {
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| w.eq_ignore_ascii_case("ans"))
+}
+
+/// Drops a leading request word, so `solve x + 1 = 3`, `calculate 2+2` and `what is 2+2` work.
+/// A call such as `solve(...)` is left alone.
+fn strip_lead_in(line: &str) -> &str {
+    const LEADS: [&str; 8] = [
+        "what is ",
+        "what's ",
+        "calculate ",
+        "compute ",
+        "evaluate ",
+        "solve ",
+        "find ",
+        "convert ",
+    ];
+    let lower = line.to_ascii_lowercase();
+    for lead in LEADS {
+        if lower.starts_with(lead) {
+            let rest = line[lead.len()..].trim_start();
+            if !rest.is_empty() && !rest.starts_with('(') {
+                return rest.trim_end_matches('?').trim_end();
+            }
+        }
+    }
+    line
+}
+
+impl Session {
+    /// `let name = value`: works the value out and remembers it under `name`.
+    fn define(&mut self, rest: &str) -> Reply {
+        let r = self.renderer();
+        let usage = "let remembers a value: let m = 5 kg, then use m in later lines";
+        let Some((name, value)) = rest.split_once('=') else {
+            return Reply::Error(r.error_line(usage));
+        };
+        let (name, value) = (name.trim(), value.trim());
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !valid || value.is_empty() {
+            return Reply::Error(r.error_line(usage));
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower == "ans"
+            || crate::mode::is_function_name(&lower)
+            || crate::mode::is_constant(&lower)
+            || crate::mode::required_mode(&lower).is_some()
+        {
+            return Reply::Error(r.error_line(&format!(
+                "`{name}` already means something in Calc-Nexus; pick another name"
+            )));
+        }
+        let value = if self.lets.is_empty() {
+            value.to_string()
+        } else {
+            substitute_names(value, &self.lets)
+        };
+        let value = match &self.last {
+            Some(last) if mentions_ans(&value) => substitute_ans(&value, last),
+            _ => value,
+        };
+        match solve_full(&value, self.context()) {
+            Ok(outcome) => {
+                let shown = value.clone();
+                self.lets.insert(name.to_string(), format!("({value})"));
+                if let Some(last) = last_result(&value, &outcome.solution) {
+                    self.last = Some(last);
+                }
+                Reply::Output(r.notice(&format!(
+                    "{name} = {shown}   (remembered; use {name} in later lines, /vars lists, /vars clear forgets)"
+                )))
+            }
+            Err(error) => Reply::Error(r.calc_error(&value, &error, None)),
+        }
+    }
+}
+
+/// Replaces remembered names (from `let`) in `line`. A name directly after a number is left
+/// alone so `5 m` stays five metres, and so are `name = ...` arguments and conversion targets.
+fn substitute_names(line: &str, names: &std::collections::BTreeMap<String, String>) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut previous_word = String::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let before = out.trim_end().chars().last();
+            let rest: Vec<char> = chars[i..]
+                .iter()
+                .skip_while(|c| c.is_whitespace())
+                .copied()
+                .collect();
+            let argument_name = rest.first() == Some(&'=') && rest.get(1) != Some(&'=');
+            let after_number = before.is_some_and(|b| b.is_ascii_digit());
+            let after_unit_word = matches!(previous_word.as_str(), "to" | "in");
+            match names.get(&word) {
+                Some(text) if !argument_name && !after_number && !after_unit_word => {
+                    out.push_str(text);
+                }
+                _ => out.push_str(&word),
+            }
+            previous_word = word;
+        } else {
+            if !c.is_whitespace() {
+                previous_word.clear();
+            }
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// True when `text` is one bracketed group, such as `(x, y)`, spanning the whole text.
+fn is_one_call(text: &str) -> bool {
+    if !text.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1 == text.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Turns textbook and spoken forms into calls: `d/dx x^3`, `derivative of x^3`,
+/// `integral of x^2 dx`, `factor x^2 - 9`.
+fn natural(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let single_var = |text: &str| -> char {
+        let mut word = String::new();
+        let mut found = None;
+        for c in text.chars().chain(std::iter::once(' ')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+            } else {
+                if word.chars().count() == 1 {
+                    let w = word.chars().next().unwrap_or('x');
+                    if w.is_alphabetic() && w != 'e' && w != 'i' && found.is_none() {
+                        found = Some(w);
+                    }
+                }
+                word.clear();
+            }
+        }
+        found.unwrap_or('x')
+    };
+    let after = |prefix: &str| line[prefix.len()..].trim();
+    // d/dx expr
+    let bytes = lower.as_bytes();
+    if lower.starts_with("d/d")
+        && bytes.len() > 4
+        && bytes[3].is_ascii_alphabetic()
+        && !lower[4..].starts_with(|c: char| c.is_alphanumeric())
+    {
+        let var = line[3..4].to_string();
+        let rest = line[4..].trim();
+        if !rest.is_empty() {
+            return format!("diff({rest}, {var})");
+        }
+    }
+    for prefix in ["derivative of ", "differentiate ", "diff "] {
+        if lower.starts_with(prefix) && !after(prefix).starts_with('(') {
+            let rest = after(prefix);
+            return format!("diff({rest}, {})", single_var(rest));
+        }
+    }
+    for prefix in ["integral of ", "integrate ", "∫"] {
+        if lower.starts_with(prefix) && !after(prefix).starts_with('(') {
+            let mut rest = after(prefix).to_string();
+            let mut var = None;
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            if let Some(last) = words.last()
+                && last.len() == 2
+                && last.starts_with('d')
+                && last[1..].chars().all(char::is_alphabetic)
+            {
+                var = last[1..].chars().next();
+                rest = rest[..rest.rfind(last).unwrap_or(rest.len())]
+                    .trim()
+                    .to_string();
+            }
+            let var = var.unwrap_or_else(|| single_var(&rest));
+            return format!("integrate({rest}, {var})");
+        }
+    }
+    for name in ["factor", "expand", "simplify"] {
+        let prefix = format!("{name} ");
+        if lower.starts_with(&prefix) && !is_one_call(after(&prefix)) {
+            return format!("{name}({})", after(&prefix));
+        }
+    }
+    line.to_string()
 }

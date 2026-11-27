@@ -26,6 +26,7 @@ pub enum Token {
     Semi,
     LParen,
     RParen,
+    Bar,
     LBracket,
     RBracket,
     Comma,
@@ -50,6 +51,7 @@ impl Token {
             Token::Gt => "`>`".into(),
             Token::Ge => "`>=`".into(),
             Token::Semi => "`;`".into(),
+            Token::Bar => "`|`".into(),
             Token::LParen => "`(`".into(),
             Token::RParen => "`)`".into(),
             Token::LBracket => "`[`".into(),
@@ -73,7 +75,7 @@ fn is_ident_start(c: char) -> bool {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '°'
+    (c.is_alphanumeric() && !matches!(c, '²' | '³')) || c == '_' || c == '°'
 }
 
 pub fn lex(input: &str) -> Result<Vec<Spanned>, ParseError> {
@@ -84,6 +86,43 @@ pub fn lex(input: &str) -> Result<Vec<Spanned>, ParseError> {
         if c.is_whitespace() {
             chars.next();
             continue;
+        }
+        if c == '0' {
+            // 0xFF, 0b1010, 0o17
+            let mut look = chars.clone();
+            look.next();
+            let radix = match look.next() {
+                Some((_, 'x' | 'X')) => 16,
+                Some((_, 'b' | 'B')) => 2,
+                Some((_, 'o' | 'O')) => 8,
+                _ => 0,
+            };
+            if radix != 0 {
+                let start = offset + 2;
+                let mut end = start;
+                while let Some(&(i, ch)) = look.peek() {
+                    if !(ch.is_digit(radix) || ch == '_') {
+                        break;
+                    }
+                    end = i + ch.len_utf8();
+                    look.next();
+                }
+                let digits = input[start..end].replace('_', "");
+                if digits.is_empty() || input[end..].starts_with(|ch: char| ch.is_alphanumeric()) {
+                    return Err(ParseError::new(
+                        format!("invalid number `{}`", &input[offset..end.max(start)]),
+                        offset,
+                    ));
+                }
+                let value = BigInt::parse_bytes(digits.as_bytes(), radix)
+                    .ok_or_else(|| ParseError::new("invalid number", offset))?;
+                chars = look;
+                tokens.push(Spanned {
+                    token: Token::Number(BigRational::from_integer(value)),
+                    offset,
+                });
+                continue;
+            }
         }
         if c.is_ascii_digit() || c == '.' {
             let mut end = offset;
@@ -149,9 +188,45 @@ pub fn lex(input: &str) -> Result<Vec<Spanned>, ParseError> {
             continue;
         }
         chars.next();
+        match c {
+            '√' => {
+                tokens.push(Spanned {
+                    token: Token::Ident("sqrt".into()),
+                    offset,
+                });
+                continue;
+            }
+            '∛' => {
+                tokens.push(Spanned {
+                    token: Token::Ident("cbrt".into()),
+                    offset,
+                });
+                continue;
+            }
+            '²' | '³' => {
+                tokens.push(Spanned {
+                    token: Token::Caret,
+                    offset,
+                });
+                tokens.push(Spanned {
+                    token: Token::Number(BigRational::from_integer(BigInt::from(if c == '²' {
+                        2
+                    } else {
+                        3
+                    }))),
+                    offset,
+                });
+                continue;
+            }
+            _ => {}
+        }
         let token = match c {
             '+' => Token::Plus,
             '-' | '−' => Token::Minus,
+            '*' if matches!(chars.peek(), Some(&(_, '*'))) => {
+                chars.next();
+                Token::Caret
+            }
             '*' | '×' | '·' => Token::Star,
             '/' | '÷' => Token::Slash,
             '^' => Token::Caret,
@@ -174,6 +249,7 @@ pub fn lex(input: &str) -> Result<Vec<Spanned>, ParseError> {
             '≤' => Token::Le,
             '≥' => Token::Ge,
             ';' => Token::Semi,
+            '|' => Token::Bar,
             '(' => Token::LParen,
             ')' => Token::RParen,
             '[' => Token::LBracket,

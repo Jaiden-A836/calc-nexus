@@ -29,12 +29,15 @@ pub fn find_roots(
     let step = (hi - lo) / samples as f64;
     let mut roots: Vec<FoundRoot> = Vec::new();
     let mut prev: Option<(f64, f64)> = None;
+    let mut values: Vec<Option<f64>> = Vec::with_capacity(samples + 1);
     for i in 0..=samples {
         let x = lo + step * i as f64;
         let Some(fx) = f(x).filter(|v| v.is_finite()) else {
             prev = None;
+            values.push(None);
             continue;
         };
+        values.push(Some(fx));
         if fx == 0.0 {
             push_root(
                 &mut roots,
@@ -54,7 +57,55 @@ pub fn find_roots(
         }
         prev = Some((x, fx));
     }
+    find_touching_roots(f, lo, step, &values, &mut roots);
+    roots.sort_by(|a, b| a.root.total_cmp(&b.root));
     roots
+}
+
+/// Roots where the function touches zero without crossing it (such as `sin(x) = 1`): a local
+/// minimum of |f| that reaches zero.
+fn find_touching_roots(
+    f: &dyn Fn(f64) -> Option<f64>,
+    lo: f64,
+    step: f64,
+    values: &[Option<f64>],
+    roots: &mut Vec<FoundRoot>,
+) {
+    for i in 1..values.len().saturating_sub(1) {
+        let (Some(a), Some(b), Some(c)) = (values[i - 1], values[i], values[i + 1]) else {
+            continue;
+        };
+        let same_side = a * b > 0.0 && b * c > 0.0;
+        if !same_side || b.abs() > a.abs() || b.abs() > c.abs() || b.abs() > 0.1 {
+            continue;
+        }
+        let (mut left, mut right) = (lo + step * (i - 1) as f64, lo + step * (i + 1) as f64);
+        for _ in 0..200 {
+            let (m1, m2) = (left + (right - left) / 3.0, right - (right - left) / 3.0);
+            match (f(m1), f(m2)) {
+                (Some(v1), Some(v2)) if v1.abs() < v2.abs() => right = m2,
+                (Some(_), Some(_)) => left = m1,
+                _ => break,
+            }
+        }
+        let x = (left + right) / 2.0;
+        if let Some(v) = f(x)
+            && v.abs() < 1e-12
+        {
+            push_root(
+                roots,
+                FoundRoot {
+                    root: x,
+                    log: vec![format!(
+                        "f({}) = {} touches zero without changing sign",
+                        num(x),
+                        num(v)
+                    )],
+                    iterations: 0,
+                },
+            );
+        }
+    }
 }
 
 fn push_root(roots: &mut Vec<FoundRoot>, found: FoundRoot) {

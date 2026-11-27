@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustyline::completion::{Completer, Pair};
 use rustyline::config::Configurer;
@@ -10,13 +12,26 @@ use rustyline::highlight::Highlighter;
 use rustyline::hint::{Hinter, HistoryHinter};
 use rustyline::history::FileHistory;
 use rustyline::validate::Validator;
-use rustyline::{Context, Editor, Helper};
+use rustyline::{
+    Cmd, ConditionalEventHandler, Context, Editor, Event, EventContext, EventHandler, Helper,
+    KeyEvent, RepeatCount,
+};
 
 use crate::command::COMMAND_NAMES;
 use crate::config;
 use crate::session::{Reply, Session};
 use crate::terminal::ColorLevel;
 use crate::theme::{Role, paint};
+
+/// Ctrl-Q: quit from anywhere on the line.
+struct QuitKey(Arc<AtomicBool>);
+
+impl ConditionalEventHandler for QuitKey {
+    fn handle(&self, _: &Event, _: RepeatCount, _: bool, _: &EventContext) -> Option<Cmd> {
+        self.0.store(true, Ordering::SeqCst);
+        Some(Cmd::Interrupt)
+    }
+}
 
 struct NexusHelper {
     hinter: HistoryHinter,
@@ -144,6 +159,11 @@ pub fn run(
         hinter: HistoryHinter::new(),
         color,
     }));
+    let quit = Arc::new(AtomicBool::new(false));
+    editor.bind_sequence(
+        KeyEvent::ctrl('Q'),
+        EventHandler::Conditional(Box::new(QuitKey(quit.clone()))),
+    );
     if let Some(path) = history_path {
         // A missing history file is normal on first run.
         let _ = editor.load_history(path);
@@ -171,7 +191,13 @@ pub fn run(
                     }
                 }
             }
-            Err(ReadlineError::Interrupted) => continue,
+            Err(ReadlineError::Interrupted) => {
+                if quit.load(Ordering::SeqCst) {
+                    println!("{}\n", session.renderer().notice("Goodbye."));
+                    break;
+                }
+                continue;
+            }
             Err(ReadlineError::Eof) => {
                 println!("{}\n", session.renderer().notice("Goodbye."));
                 break;

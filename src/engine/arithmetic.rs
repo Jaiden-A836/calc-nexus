@@ -163,11 +163,32 @@ fn tidy_units(v: &Value) -> Option<(Value, Op)> {
     let derived = |s: &str| ["N", "J", "W", "Pa", "V", "ohm", "C", "F"].contains(&s);
     let all_coherent = unit.terms().iter().all(|(d, _)| d.factor().is_one());
     let has_derived = unit.terms().iter().any(|(d, _)| derived(d.symbol()));
-    if !(all_coherent || has_derived) {
+    // mL * mol / L: two units of the same quantity cancel, so name the result plainly.
+    let cancelling = unit.terms().iter().enumerate().any(|(i, (a, ea))| {
+        unit.terms()
+            .iter()
+            .skip(i + 1)
+            .any(|(b, eb)| a.dimension() == b.dimension() && ea.signum() != eb.signum())
+    });
+    // mph * h is a distance in miles.
+    let miles = (unit.terms().len() == 2
+        && unit
+            .terms()
+            .iter()
+            .any(|(d, e)| d.symbol() == "mph" && *e == 1)
+        && unit
+            .terms()
+            .iter()
+            .any(|(d, e)| d.symbol() == "h" && *e == 1))
+    .then(|| crate::units::lookup("mi").map(Unit::of))
+    .flatten();
+    if !(all_coherent || has_derived || cancelling || miles.is_some()) {
         return None;
     }
     let dim = unit.dim();
-    let target = Unit::named_coherent(&dim).unwrap_or_else(|| Unit::si_base(&dim));
+    let target = miles
+        .or_else(|| Unit::named_coherent(&dim))
+        .unwrap_or_else(|| Unit::si_base(&dim));
     if target == *unit {
         return None;
     }
@@ -394,6 +415,38 @@ fn reduce_call(name: &str, args: &[Expr], env: &Env) -> Result<Reduce, EvalError
         }
     }
     if stuck {
+        // |e| and |pi| are themselves: both are positive.
+        if let ([arg], "abs") = (args, name)
+            && matches!(strip_group(arg), Expr::Ident(n) if n == "e" || n == "pi")
+        {
+            return Ok(done(
+                strip_group(arg).clone(),
+                Op::Note("e and pi are positive, so their absolute value is themselves".into()),
+            ));
+        }
+        // ln(e) = 1 and ln(e^n) = n.
+        if let ([arg], "ln") = (args, name) {
+            let power = match strip_group(arg) {
+                Expr::Ident(n) if n == "e" => Some(BigRational::one()),
+                Expr::Binary {
+                    op: BinOp::Pow,
+                    lhs,
+                    rhs,
+                } if matches!(strip_group(lhs), Expr::Ident(n) if n == "e") => {
+                    match strip_group(rhs) {
+                        Expr::Num(n) => Some(n.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(n) = power {
+                return Ok(done(
+                    Expr::Num(n),
+                    Op::Note("ln(e^n) = n, because ln undoes e^".to_string()),
+                ));
+            }
+        }
         // sin(pi/6) and friends: a rational multiple of pi is a rational number of degrees.
         if let ([arg], Angle::Radians) = (args, env.angle)
             && let Some(q) = pi_multiple(arg)

@@ -4,6 +4,9 @@ A lightweight, Rust-powered terminal calculator built for far more than basic
 arithmetic. Every calculation shows clear, line-by-line working and a distinct
 answer, and every result is checked by an independent method.
 
+**New here?** Run `calc-nexus`, type `/examples`, and copy a line. The [guide](docs/GUIDE.md)
+walks through it in ten minutes, with no syntax to learn first.
+
 ```text
   CALC-NEXUS  v0.1.0
   ──────────────────────────────────────
@@ -56,14 +59,16 @@ calc [solver, deg]> 2(x + 3) = 14
 - **Units.** Quantities such as `5 km`, `36 km/h`, `10 N / 5 kg` are carried through the working, converted exactly, and rejected when dimensions do not match.
 - **Hybrid CLI.** A persistent prompt in normal terminal scrollback, with history, tab completion, and persisted settings. No fullscreen UI.
 - **Auto.** A small, deterministic set of conveniences (`20% of 50`, `200 + 10%`, `2x`, `5 km to m`, mode suggestions). Auto OFF disables interpretation only; explicit forms still work and arithmetic never changes.
-- Industrial Forge theme, with fallbacks for limited color and Unicode terminals.
+- Industrial Forge theme from the shared [forge-ui](https://github.com/Jaiden-A836/forge-ui) palette, with fallbacks for limited color and Unicode terminals.
 
 ## Modes
 
+The default is Solver, which allows everything. Smaller modes exist for a simpler calculator.
+
 | Mode | What it does |
 |---|---|
-| Simple | Arithmetic, precedence, parentheses, decimals, fractions, percentages (`15% of 850`), ratios and proportions (`12:8`, `3:4 = x:20`), powers |
-| Scientific | Everything in Simple, plus roots, exponentials, logarithms, trigonometry and inverse trigonometry (degrees or radians), `pi` and `e`, factorials, scientific notation, exact special values, complex numbers (`(3+4i)(1-2i)`, `sqrt(-4)`, `abs(3+4i)`, `conj`, `re`, `im`, `arg`, `e^(i*pi)`) |
+| Simple | Arithmetic, precedence, parentheses, decimals, fractions, percentages (`15% of 850`), ratios and proportions (`12:8`, `3:4 = x:20`), powers, remainders (`17 mod 5`, `17 % 5`), `gcd`, `lcm`, `abs`, `round`, `floor`, `ceil`, `min`, `max` |
+| Scientific | Everything in Simple, plus roots, exponentials, logarithms, trigonometry and inverse trigonometry (degrees or radians), `pi` and `e`, factorials, `ncr`/`npr` (`5 choose 2`), scientific notation, exact special values, complex numbers (`(3+4i)(1-2i)`, `sqrt(-4)`, `abs(3+4i)`, `conj`, `re`, `im`, `arg`, `e^(i*pi)`) |
 | Solver | Everything in Scientific, plus the disciplines below |
 
 ### Solver disciplines
@@ -74,7 +79,8 @@ calc [solver, deg]> 2(x + 3) = 14
 | Matrices | `[[1,2],[3,4]] * [[5,6],[7,8]]`, `det`, `inv`, `transpose`, `rref`, `ref`, `rank`, `trace`, `identity(n)`, `linsolve(A, b)`, `eigenvalues(A)`, `eigenvectors(A)`, `M^n`; store with `A = [[1, 2], [3, 4]]` |
 | Vectors | `+`, `-`, scalar multiples, `dot`, `cross`, `mag`, `unit`, `angle`, `proj` |
 | Calculus | `diff(f, x)`, `diff(f, x, n)`, `integrate(f, x)`, `integrate(f, x, a, b)`, `limit(f, x, a)` (also `oo`, `left`, `right`) |
-| Physics | Formula library with givens, substitution and units: `newton2(m = 5 kg, a = 2 m/s^2)`, `kinetic_energy(...)`, `ohm(...)`; `/formulas` lists them all |
+| Physics | Formula library with givens, substitution and units: `newton2(m = 5 kg, a = 2 m/s^2)`, `kinetic_energy(...)`, `ohm(...)`, `coulomb(...)`, `photon_energy(...)`, `pendulum(...)`; `/formulas` lists them all. Add `to L` (or any unit) to get the answer in it |
+| Chemistry | `ideal_gas`, `boyle`, `combined_gas`, `molarity`, `amount`, `dilution`, `density`, `specific_heat`; gas constant, Planck constant and the like are filled in; pH is `-log10(0.001)` |
 | Geometry | `circle_area(r = 3 m)`, `pythagoras(a = 3, b = 4)`, `heron(...)`, volumes of spheres, cylinders, cones and boxes |
 | Statistics | `mean`, `median`, `mode`, `var`, `varp`, `stdev`, `stdevp`, `sum`, `range` |
 | Units | `5 km to m`, `100 degC to degF`, `convert(60 mph, kph)`, `dim(5 km / 2 h)`; `/units` lists them |
@@ -87,6 +93,19 @@ calc [solver, deg]> 2(x + 3) = 14
 * `Tab` completes commands, their arguments, and function, command and formula names. `Up`/`Down` walk the history; the grey hint completes with `Right`. A mistyped command suggests the nearest one, and a syntax error shows the position and examples for the current mode.
 * `/help` is an overview; `/help <topic>` covers `modes`, `simple`, `scientific`, `solver`, `units`, `auto`, `settings`, `history` and `limits`.
 
+## Quick start
+
+```text
+calc-nexus "17 mod 5"          one answer, then exit (a leading minus works: calc-nexus "-5^2")
+calc-nexus                      interactive prompt
+calc [solver, deg]> /examples   problems to copy, for maths, physics and chemistry
+calc [solver, deg]> 2 + 3 * 4
+calc [solver, deg]> ans * 2     ans is the previous answer
+calc [solver, deg]> let m = 5 kg   remember a value; use m in later lines
+```
+
+Input conveniences: `sin 30` and `√16` without brackets, `x²`, `d/dx x^3`, `derivative of ...`, `integral of ... dx`, `ans`, `mod` / `%` for remainders, `0xFF` `0b101` `0o17` and `1_000` numbers, `**` for powers, and request words in front such as `solve x + 1 = 3` or `what is 2+2?`. Commas are not thousands separators (`1,000` is an error that says so); write `1000` or `1_000`.
+
 ## Install and run
 
 Requires a recent stable Rust toolchain (edition 2024; developed with 1.98).
@@ -97,7 +116,7 @@ cargo run --release -- "(1 + 2) * 3 / 4" # one calculation, then exit
 cargo run --release -- -m solver "x^2 - 5x + 6 = 0"
 ```
 
-Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`, `--ascii`, `--config <path>`.
+A leading minus is fine (`calc-nexus "-5^2"`). Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`, `--ascii`, `--config <path>`.
 
 ## Commands
 
@@ -112,7 +131,9 @@ Command-line flags: `--mode`, `--auto on|off`, `--precision`, `--no-color`, `--a
 | `/color [auto\|on\|off]` | Color output (`NO_COLOR` is respected) |
 | `/settings` | Show all settings |
 | `/history [n\|clear]` | List calculations; re-run entry `n` |
-| `/vars` | List stored vectors and matrices |
+| `/examples [topic]` | Problems to copy, by topic (basics, functions, algebra, calculus, matrices, units, physics, chemistry, stats, geometry) |
+| `let name = value` | Remember a value (`let m = 5 kg`); `/vars` lists, `/vars clear` forgets |
+| `/vars` | List stored names and matrices |
 | `/units`, `/formulas` | List supported units and formulas, including your own |
 | `/unit furlong = 201.168 m` | Define a unit in terms of existing ones (saved); `/unit remove furlong` |
 | `/help [topic]` | Help overview or a topic |
@@ -167,7 +188,7 @@ cargo clippy --all-targets
 cargo test
 ```
 
-Design notes: [architecture](docs/ARCHITECTURE.md) and [dependency research](docs/RESEARCH.md).
+Beginner [guide](docs/GUIDE.md). Design notes: [architecture](docs/ARCHITECTURE.md) and [dependency research](docs/RESEARCH.md).
 
 ## License
 

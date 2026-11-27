@@ -189,6 +189,9 @@ pub fn run(
                 formulas::find(id).ok_or_else(|| EvalError::UnknownName(id.clone()))?,
             ))
         }
+        "prod" => Err(EvalError::Invalid(
+            "prod multiplies a series: prod(k, k, 1, 5) is 1*2*3*4*5".into(),
+        )),
         "formulas" => Err(EvalError::Invalid(
             "type /formulas to list the formulas".into(),
         )),

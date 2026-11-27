@@ -8,12 +8,15 @@ use calc_nexus::render::{Renderer, wrap};
 use calc_nexus::session::{Reply, Session};
 use calc_nexus::terminal::{Capabilities, ColorLevel};
 
-const PALETTE: [&str; 5] = [
+/// Accent, error, code (steel), text, border, ok and warn from `forge_ui::palette::Roles`.
+const PALETTE: [&str; 7] = [
     "217;120;57",
-    "169;78;59",
+    "209;123;112",
     "143;156;172",
     "229;232;238",
-    "52;59;70",
+    "72;81;93",
+    "121;184;155",
+    "213;161;95",
 ];
 
 fn caps(color: ColorLevel, unicode: bool) -> Capabilities {
@@ -64,7 +67,7 @@ fn truecolor_output_uses_only_the_industrial_forge_palette() {
         assert!(PALETTE.contains(&rgb.as_str()), "unexpected color {rgb}");
     }
     // Orange, warm light, steel and rust red all appear across these results.
-    for rgb in ["217;120;57", "229;232;238", "143;156;172", "169;78;59"] {
+    for rgb in ["217;120;57", "229;232;238", "143;156;172", "209;123;112"] {
         assert!(seen.contains(rgb), "{rgb} never used");
     }
 }
@@ -91,7 +94,7 @@ fn roles_map_to_the_specified_colors() {
     );
     let err = text(s.handle("1 / 0"));
     assert!(
-        err.contains("\x1b[38;2;169;78;59merror:"),
+        err.contains("\x1b[38;2;209;123;112merror:"),
         "errors are rust red"
     );
 }
@@ -178,6 +181,8 @@ fn narrow_terminals_wrap_descriptions_and_checks() {
 #[test]
 fn the_prompt_shows_what_matters_and_nothing_extra() {
     let mut s = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    assert_eq!(s.prompt(), "calc [solver, deg]> ");
+    s.handle("/mode simple");
     assert_eq!(s.prompt(), "calc [simple]> ");
     s.handle("/mode scientific");
     assert_eq!(s.prompt(), "calc [scientific, deg]> ");
@@ -199,7 +204,7 @@ fn the_prompt_shows_what_matters_and_nothing_extra() {
 fn the_banner_states_mode_auto_precision_and_angle() {
     let banner = Session::new(Settings::default(), None, Capabilities::PLAIN).banner();
     for row in [
-        "Mode       Simple",
+        "Mode       Solver",
         "Auto       ON",
         "Precision  10 decimal places",
         "Angle      degrees",
@@ -312,6 +317,7 @@ fn help_examples_actually_work() {
 #[test]
 fn syntax_errors_point_at_the_problem_and_offer_examples() {
     let mut s = Session::new(Settings::default(), None, Capabilities::PLAIN);
+    s.handle("/mode simple");
     let out = text(s.handle("3 +"));
     assert!(
         out.contains("error:")

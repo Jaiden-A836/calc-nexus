@@ -64,7 +64,12 @@ pub fn is_constant(name: &str) -> bool {
 const SCIENTIFIC_FUNCTIONS: &[&str] = &[
     "sqrt", "cbrt", "root", "abs", "exp", "ln", "log", "log2", "log10", "sin", "cos", "tan",
     "asin", "acos", "atan", "sinh", "cosh", "tanh", "fact", "floor", "ceil", "round", "min", "max",
-    "rad", "deg", "pi", "e", "conj", "re", "im", "arg",
+    "mod", "gcd", "lcm", "ncr", "npr", "rad", "deg", "pi", "e", "conj", "re", "im", "arg",
+];
+
+/// Everyday functions available in every mode.
+const SIMPLE_FUNCTIONS: &[&str] = &[
+    "abs", "round", "floor", "ceil", "min", "max", "mod", "gcd", "lcm",
 ];
 
 /// Commands that are worked out by a Solver engine rather than the arithmetic reducer.
@@ -104,6 +109,7 @@ pub const SOLVER_COMMANDS: &[&str] = &[
     "stdev",
     "stdevp",
     "sum",
+    "prod",
     "range",
     "convert",
     "dim",
@@ -135,13 +141,46 @@ pub fn is_function_name(name: &str) -> bool {
 /// The lowest mode in which a named function, constant or command is offered.
 /// Returns `None` for names Calc-Nexus does not know at all.
 pub fn required_mode(name: &str) -> Option<Mode> {
-    if SCIENTIFIC_FUNCTIONS.contains(&name) {
+    if SIMPLE_FUNCTIONS.contains(&name) {
+        Some(Mode::Simple)
+    } else if SCIENTIFIC_FUNCTIONS.contains(&name) {
         Some(Mode::Scientific)
     } else if SOLVER_COMMANDS.contains(&name) || crate::engine::formulas::find(name).is_some() {
         Some(Mode::Solver)
     } else {
         None
     }
+}
+
+/// The known function, command or formula name nearest to `typed`, if one is close enough to suggest.
+pub fn closest_name(typed: &str) -> Option<&'static str> {
+    fn distance(a: &str, b: &str) -> usize {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let mut row = vec![i + 1];
+            for (j, cb) in b.iter().enumerate() {
+                row.push(
+                    (prev[j] + usize::from(ca != cb))
+                        .min(prev[j + 1] + 1)
+                        .min(row[j] + 1),
+                );
+            }
+            prev = row;
+        }
+        prev[b.len()]
+    }
+    let typed = typed.to_lowercase();
+    if typed.chars().count() < 4 {
+        return None;
+    }
+    all_names()
+        .into_iter()
+        .filter(|n| !is_constant(n) && n.chars().count() >= 3)
+        .map(|n| (distance(&typed, n), n))
+        .filter(|(d, n)| *d > 0 && *d <= if n.chars().count() >= 6 { 2 } else { 1 })
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
 }
 
 #[cfg(test)]

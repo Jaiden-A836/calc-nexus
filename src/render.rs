@@ -165,12 +165,31 @@ impl Renderer {
         out.push('\n');
         out.push_str(&self.settings_block(settings, false));
         out.push_str("\n\n");
-        out.push_str(&format!(
-            "{ind}{}\n",
-            self.paint(
-                Role::Muted,
-                "Enter an expression, or /help for commands and examples."
-            )
+        let hint = |label: &str, text: &str| {
+            let lines = wrap(text, self.width.saturating_sub(INDENT + 7));
+            let mut out = String::new();
+            for (i, line) in lines.iter().enumerate() {
+                let head = if i == 0 {
+                    format!("{label:<7}")
+                } else {
+                    " ".repeat(7)
+                };
+                out.push_str(&format!(
+                    "{ind}{}{}\n",
+                    self.paint(Role::Accent, &head),
+                    self.paint(Role::Expression, line)
+                ));
+            }
+            out
+        };
+        out.push_str(&hint(
+            "Start",
+            "type a problem and press Enter:  3x + 5 = 20",
+        ));
+        out.push_str(&hint("Try", Self::examples(settings.mode)));
+        out.push_str(&hint(
+            "Help",
+            "/examples = problems to copy, /help = everything, Ctrl-Q or Ctrl-D quits",
         ));
         out
     }
@@ -239,6 +258,32 @@ impl Renderer {
                 heading("CALC-NEXUS HELP"),
                 text("Type an expression and press Enter. Commands start with /. Tab completes."),
                 blank.clone(),
+                heading("Start here"),
+                row("/examples", "copy-and-paste problems for every topic"),
+                row(
+                    "/examples physics",
+                    "or chemistry, algebra, calculus, matrices, units...",
+                ),
+                row(
+                    "let m = 5 kg",
+                    "remember a value, then use m in later lines",
+                ),
+                blank.clone(),
+                heading("Shortcuts"),
+                row("ans", "the previous answer: ans * 2"),
+                row(
+                    "10 mod 3   10 % 3",
+                    "remainder (also mod(a, b), gcd, lcm, ncr, npr)",
+                ),
+                row(
+                    "0xFF  0b101  1_000",
+                    "hex, binary and grouped numbers; ** means ^",
+                ),
+                row(
+                    "Up  Down  Tab",
+                    "history, and completion of commands and names",
+                ),
+                blank.clone(),
                 heading("Modes"),
                 row(
                     "/mode simple",
@@ -270,13 +315,16 @@ impl Renderer {
                 blank.clone(),
                 heading("Session"),
                 row("/history [n|clear]", "list calculations; n re-runs entry n"),
-                row("/vars", "stored vectors and matrices"),
+                row(
+                    "/vars  /vars clear",
+                    "stored names (let) and matrices; forget them all",
+                ),
                 row("/units  /formulas", "supported units and formulas"),
                 row("/clear  /exit", "clear the screen; leave"),
                 blank.clone(),
                 heading("More help"),
                 text(
-                    "/help modes   simple   scientific   solver   units   auto   settings   history   limits",
+                    "/help modes   simple   scientific   solver   units   auto   settings   history   limits   (and /examples <topic>)",
                 ),
             ],
             Some("modes") => vec![
@@ -312,6 +360,17 @@ impl Renderer {
                 row("12:8", "ratio in lowest terms: 3 : 2"),
                 row("3:4 = x:20", "proportion: x = 15"),
                 row("2^10   (-3)^2", "whole-number powers"),
+                row("17 mod 5   17 % 5", "remainder: 2"),
+                row(
+                    "gcd(12, 18)  lcm(4, 6)",
+                    "greatest common divisor, least common multiple",
+                ),
+                row(
+                    "abs  round  floor  ceil",
+                    "abs(-3)  round(2.567, 2)  floor(2.7)  min  max",
+                ),
+                row("ans * 2", "reuse the previous answer"),
+                row("0xFF  0b101  1_000", "hex, binary, grouped digits"),
             ],
             Some("scientific") => vec![
                 heading("Scientific mode"),
@@ -539,14 +598,62 @@ impl Renderer {
             .unwrap_or(0)
             .max(4);
         let mut lines = vec![format!("{ind}{}", self.paint(Role::Accent, title))];
+        let longest_note = rows
+            .iter()
+            .map(|(_, b)| b.chars().count())
+            .max()
+            .unwrap_or(0);
+        // Side by side when it fits; otherwise the note goes under its line.
+        let side_by_side = INDENT + 2 + width + 2 + longest_note <= self.width;
         for (a, b) in rows {
-            lines.push(format!(
-                "{ind}  {}  {}",
-                self.paint(Role::Expression, &format!("{a:<width$}")),
-                self.paint(Role::Muted, b)
-            ));
+            if side_by_side {
+                lines.push(format!(
+                    "{ind}  {}  {}",
+                    self.paint(Role::Expression, &format!("{a:<width$}")),
+                    self.paint(Role::Muted, b)
+                ));
+            } else {
+                lines.push(format!("{ind}  {}", self.paint(Role::Expression, a)));
+                for line in wrap(b, self.width.saturating_sub(INDENT + 4)) {
+                    lines.push(format!("{ind}    {}", self.paint(Role::Muted, &line)));
+                }
+            }
         }
         lines.join("\n")
+    }
+
+    /// `/examples`: the list of topics.
+    pub fn examples_overview(&self) -> String {
+        let ind = self.indent();
+        let rows: Vec<(String, String)> = crate::examples::TOPICS
+            .iter()
+            .map(|t| (format!("/examples {}", t.name), t.title.to_string()))
+            .collect();
+        let mut out = self.list("Examples: pick a topic, then copy any line", &rows);
+        out.push_str(&format!(
+            "\n\n{ind}{}",
+            self.paint(
+                Role::Muted,
+                "Type a problem the way you would write it and press Enter. Nothing needs special syntax: 3x + 5 = 20, sin 30, 5 km to m."
+            )
+        ));
+        out
+    }
+
+    /// `/examples <topic>`: lines to copy, each with a note.
+    pub fn examples_page(&self, topic: &crate::examples::Topic) -> String {
+        let ind = self.indent();
+        let rows: Vec<(String, String)> = topic
+            .items
+            .iter()
+            .map(|e| (e.input.to_string(), e.note.to_string()))
+            .collect();
+        let mut out = self.list(topic.title, &rows);
+        out.push_str(&format!(
+            "\n\n{ind}{}",
+            self.notice(topic.intro).trim_start()
+        ));
+        out
     }
 
     pub fn error_line(&self, text: &str) -> String {
@@ -833,6 +940,19 @@ impl Renderer {
                     .map(|u| format!(" {}", u.display(self.caps.unicode)))
                     .unwrap_or_default();
                 match &v.scalar {
+                    Scalar::Exact(r)
+                        if !self.fractions
+                            && !r.is_integer()
+                            && r.numer().to_string().len() + r.denom().to_string().len() > 14 =>
+                    {
+                        // A long fraction (a converted unit, say) is unreadable: show the decimal.
+                        let text = format!("{} {}{unit}", sym.approx, self.float(ratio_to_f64(r)));
+                        self.answer_block(vec![format!(
+                            "{}  {}",
+                            strong(&text),
+                            tag("(approximation)")
+                        )])
+                    }
                     Scalar::Exact(r) => {
                         let exact = self.exact_text(r);
                         let mut body = vec![strong(&format!("{}{unit}", self.localize(&exact)))];
@@ -864,7 +984,14 @@ impl Renderer {
                 }
             }
             Answer::Symbolic { exact, approx } => self.answer_block(vec![
-                format!("{}  {}", strong(&self.expr(exact)), tag("(exact)")),
+                format!(
+                    "{}  {}",
+                    strong(&self.expr(match exact {
+                        Expr::Group(inner) => inner,
+                        other => other,
+                    })),
+                    tag("(exact)")
+                ),
                 format!(
                     "{}  {}",
                     plain(&format!("{} {}", sym.approx, self.float(*approx))),
@@ -891,7 +1018,9 @@ impl Renderer {
 
     /// Exact value as an integer, a decimal that fits the precision, or `a/b`.
     fn exact_text(&self, answer: &BigRational) -> String {
-        if answer.is_integer()
+        if let Some(sci) = scientific_form(answer) {
+            sci
+        } else if answer.is_integer()
             || (!self.fractions && is_terminating(answer) && self.fits_precision(answer))
         {
             to_display(answer)
@@ -983,6 +1112,7 @@ impl Renderer {
             return text
                 .replace("+/-", "+-")
                 .replace('∫', "int ")
+                .replace('π', "pi")
                 .replace('≤', "<=")
                 .replace('≥', ">=")
                 .replace('∞', "inf")
@@ -1010,7 +1140,9 @@ impl Renderer {
 
     /// An exact number as a fraction or a decimal, following the solution's style.
     fn rational_text(&self, r: &BigRational) -> String {
-        let text = if self.fractions && !r.is_integer() {
+        let text = if let Some(sci) = scientific_form(r) {
+            sci
+        } else if self.fractions && !r.is_integer() {
             format!("{}/{}", r.numer(), r.denom())
         } else {
             to_display(r)
@@ -1627,6 +1759,46 @@ pub fn expr_text(expr: &Expr, fractions: bool) -> String {
 }
 
 /// A rational as plain text: an integer, a fraction or a decimal.
+/// `1.2044e24` or `1e-10`: only for values that are mostly zeros, which are hard to read in full.
+fn scientific_form(r: &BigRational) -> Option<String> {
+    let negative = r.is_negative();
+    let (digits, exponent) = if r.is_integer() {
+        let digits = r.numer().magnitude().to_string();
+        let exponent = digits.len() as i64 - 1;
+        (digits, exponent)
+    } else {
+        // A terminating decimal such as 0.000000005: k places make it a whole number.
+        let mut scaled = r.numer().magnitude().clone();
+        let denom = r.denom().magnitude().clone();
+        let mut k = 0usize;
+        while &scaled % &denom != num_bigint::BigUint::default() {
+            scaled *= 10u32;
+            k += 1;
+            if k > 80 {
+                return None;
+            }
+        }
+        let digits = (&scaled / &denom).to_string();
+        if k < 7 || digits.len() > 15 {
+            return None;
+        }
+        let exponent = digits.len() as i64 - 1 - k as i64;
+        (digits, exponent)
+    };
+    let trimmed = digits.trim_end_matches('0');
+    if r.is_integer() && (digits.len() < 16 || (digits.len() - trimmed.len()) * 2 < digits.len()) {
+        return None;
+    }
+    let mantissa = match trimmed.split_at(1) {
+        (first, "") => first.to_string(),
+        (first, rest) => format!("{first}.{rest}"),
+    };
+    Some(format!(
+        "{}{mantissa}e{exponent}",
+        if negative { "-" } else { "" }
+    ))
+}
+
 pub fn rational_text(r: &BigRational, fractions: bool) -> String {
     Renderer {
         fractions,

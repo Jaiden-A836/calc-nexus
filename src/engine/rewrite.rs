@@ -421,6 +421,24 @@ fn identity(e: &Expr) -> Rewrite {
             let (l, rr) = ((**lhs).clone(), (**rhs).clone());
             match op {
                 BinOp::Add if is_num(&rr, 0) => r(l, "Adding 0 changes nothing"),
+                BinOp::Add if matches!(rr, Expr::Neg(_)) => {
+                    let Expr::Neg(x) = rr else { return None };
+                    r(
+                        Expr::binary(BinOp::Sub, l, *x),
+                        "Adding a negative is subtracting",
+                    )
+                }
+                BinOp::Mul if matches!(rr, Expr::Neg(_)) => {
+                    let Expr::Neg(x) = rr else { return None };
+                    r(
+                        Expr::negated(Expr::binary(BinOp::Mul, l, *x)),
+                        "Move the minus sign to the front",
+                    )
+                }
+                BinOp::Div if l == rr && !is_num(&rr, 0) => r(
+                    Expr::int(1),
+                    "Anything divided by itself is 1 (when it is not 0)",
+                ),
                 BinOp::Add if is_num(&l, 0) => r(rr, "Adding 0 changes nothing"),
                 BinOp::Sub if is_num(&rr, 0) => r(l, "Subtracting 0 changes nothing"),
                 BinOp::Sub if is_num(&l, 0) => {

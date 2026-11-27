@@ -370,6 +370,16 @@ pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings)
         Some(_) => solve_polynomial(&mut steps, l, r, &var, rules, st)?,
         None => solve_numerically(&mut steps, &l, &r, &var, st)?,
     };
+    // A double root (x^2 = 0) is one solution.
+    let roots = {
+        let mut unique: Vec<Root> = Vec::new();
+        for root in roots {
+            if !unique.contains(&root) {
+                unique.push(root);
+            }
+        }
+        unique
+    };
 
     let verification = verify_roots(&check_l, &check_r, &var, &roots, st.angle);
     let mut items: Vec<Item> = Vec::new();
@@ -1063,6 +1073,15 @@ fn solve_numerically(
         auto: false,
     };
     let f = |x: f64| float_eval(&diff, &BTreeMap::from([(var.to_string(), x)]), &env);
+    // Angles in degrees repeat every 360, so look at one full turn each way.
+    let uses_trig = diff.any(
+        |e| matches!(e, Expr::Call { name, .. } if ["sin", "cos", "tan"].contains(&name.as_str())),
+    );
+    let range = if st.angle == Angle::Degrees && uses_trig {
+        360.0
+    } else {
+        SCAN_RANGE
+    };
     if f(0.5).is_none() && f(1.5).is_none() {
         return Err(EvalError::Unsupported(
             "this equation uses functions or syntax that cannot be evaluated numerically".into(),
@@ -1070,7 +1089,7 @@ fn solve_numerically(
     }
     // An expression that is undefined everywhere (such as `x/0`) has no roots to find.
     let defined_somewhere = (0..=100)
-        .map(|i| -SCAN_RANGE + 2.0 * SCAN_RANGE * f64::from(i) / 100.0 + 0.0137)
+        .map(|i| -range + 2.0 * range * f64::from(i) / 100.0 + 0.0137)
         .any(|x| f(x).is_some_and(f64::is_finite));
     if !defined_somewhere {
         return Err(EvalError::Domain(
@@ -1085,13 +1104,13 @@ fn solve_numerically(
     steps.push(Step::note(
         Item::Text(format!(
             "Scan f({var}) from {} to {} at {} points and look for sign changes.",
-            -SCAN_RANGE,
-            SCAN_RANGE,
+            -range,
+            range,
             SCAN_SAMPLES + 1
         )),
         "Bracket the roots",
     ));
-    let found = find_roots(&f, -SCAN_RANGE, SCAN_RANGE, SCAN_SAMPLES);
+    let found = find_roots(&f, -range, range, SCAN_SAMPLES);
     for (i, root) in found.iter().take(SHOWN_NUMERIC_ROOTS).enumerate() {
         steps.push(Step::note(
             Item::Text(root.log.join("\n")),
@@ -1101,8 +1120,17 @@ fn solve_numerically(
             ),
         ));
     }
+    let roots: Vec<Root> = found
+        .iter()
+        .map(|r| snap_root(&f, r.root).unwrap_or(Root::Numeric(r.root)))
+        .collect();
+    let all_exact = roots.iter().all(|r| !matches!(r, Root::Numeric(_)));
     let mut notices = vec![
-        format!("Numerical solution: roots were searched for in [{}, {}] and are approximations.", -SCAN_RANGE, SCAN_RANGE),
+        if all_exact {
+            format!("Roots were searched for in [{}, {}]; each one was recognised as an exact fraction because it makes the equation zero.", -range, range)
+        } else {
+            format!("Numerical solution: roots were searched for in [{}, {}] and are approximations.", -range, range)
+        },
         "Roots where the function touches zero without changing sign, and complex roots, are not found.".into(),
     ];
     if found.len() > SHOWN_NUMERIC_ROOTS {
@@ -1114,10 +1142,26 @@ fn solve_numerically(
     if st.angle == Angle::Degrees && diff.any(|e| matches!(e, Expr::Call { name, .. } if ["sin", "cos", "tan"].contains(&name.as_str()))) {
         notices.push("Trigonometric functions use degrees (change with /angle).".into());
     }
-    Ok((
-        found.into_iter().map(|r| Root::Numeric(r.root)).collect(),
-        notices,
-    ))
+    Ok((roots, notices))
+}
+
+/// A numeric root that is really a small fraction (such as 9 or 3/2): the fraction makes the
+/// function zero to floating-point precision, so it is reported exactly.
+fn snap_root(f: &impl Fn(f64) -> Option<f64>, x: f64) -> Option<Root> {
+    for q in 1..=12i64 {
+        let p = (x * q as f64).round();
+        let candidate = p / q as f64;
+        if (x - candidate).abs() > 1e-9 * (1.0 + x.abs()) || p.abs() > 1e9 {
+            continue;
+        }
+        if f(candidate).is_some_and(|v| v.abs() < 1e-12) {
+            return Some(Root::Rational(BigRational::new(
+                BigInt::from(p as i64),
+                BigInt::from(q),
+            )));
+        }
+    }
+    None
 }
 
 fn verify_roots(lhs: &Expr, rhs: &Expr, var: &str, roots: &[Root], angle: Angle) -> Verification {

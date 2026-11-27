@@ -27,6 +27,10 @@ pub enum Command {
     Clear,
     Settings,
     Vars,
+    /// `/vars clear` forgets every stored name.
+    VarsClear,
+    /// `/examples [topic]`
+    Examples(Option<String>),
     Units,
     Formulas,
     /// `None` lists the modes.
@@ -40,8 +44,9 @@ pub enum Command {
     History(HistoryArg),
 }
 
-pub const COMMAND_NAMES: [&str; 17] = [
+pub const COMMAND_NAMES: [&str; 18] = [
     "help",
+    "examples",
     "mode",
     "auto",
     "precision",
@@ -152,6 +157,10 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         ("clear" | "cls", None) => Ok(Command::Clear),
         ("settings", None) => Ok(Command::Settings),
         ("vars", None) => Ok(Command::Vars),
+        ("vars", Some("clear")) => Ok(Command::VarsClear),
+        ("examples" | "example" | "try" | "start", topic) => {
+            Ok(Command::Examples(topic.map(str::to_ascii_lowercase)))
+        }
         ("units", None) => Ok(Command::Units),
         ("formulas", None) => Ok(Command::Formulas),
         ("mode", _) => optional(

@@ -2,15 +2,16 @@
 
 use crate::terminal::ColorLevel;
 
+use forge_ui::palette::Roles;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
-pub const GRAPHITE: Rgb = Rgb(0x17, 0x1B, 0x21);
-pub const SLATE: Rgb = Rgb(0x34, 0x3B, 0x46);
-pub const BURNT_ORANGE: Rgb = Rgb(0xD9, 0x78, 0x39);
-pub const RUST_RED: Rgb = Rgb(0xA9, 0x4E, 0x3B);
-pub const STEEL: Rgb = Rgb(0x8F, 0x9C, 0xAC);
-pub const WARM_LIGHT: Rgb = Rgb(0xE5, 0xE8, 0xEE);
+impl From<forge_ui::rgb::Rgb> for Rgb {
+    fn from((r, g, b): forge_ui::rgb::Rgb) -> Self {
+        Rgb(r, g, b)
+    }
+}
 
 /// What a piece of text means; the theme decides how it looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,17 +27,25 @@ pub enum Role {
     /// Structural lines such as rules.
     Rule,
     Error,
+    /// A passed check.
+    Ok,
+    /// A caution that is not an error.
+    Warn,
 }
 
 impl Role {
     fn rgb(self) -> Rgb {
+        let roles = Roles::default();
         match self {
-            Role::Accent => BURNT_ORANGE,
-            Role::Expression | Role::Answer => WARM_LIGHT,
-            Role::Muted => STEEL,
-            Role::Rule => SLATE,
-            Role::Error => RUST_RED,
+            Role::Accent => roles.accent,
+            Role::Expression | Role::Answer => roles.text_primary,
+            Role::Muted => roles.code,
+            Role::Rule => roles.border,
+            Role::Error => roles.err,
+            Role::Ok => roles.ok,
+            Role::Warn => roles.warn,
         }
+        .into()
     }
 
     /// Basic 16-color SGR code used when nothing richer is available.
@@ -48,6 +57,8 @@ impl Role {
             Role::Muted => 36,
             Role::Rule => 90,
             Role::Error => 31,
+            Role::Ok => 32,
+            Role::Warn => 33,
         }
     }
 

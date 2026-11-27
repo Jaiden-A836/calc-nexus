@@ -12,9 +12,21 @@ use crate::mode::Mode;
 /// With an expression, prints the working and exits. Without one, starts an
 /// interactive session.
 #[derive(Debug, Parser)]
-#[command(name = "calc-nexus", version)]
+#[command(
+    name = "calc-nexus",
+    version,
+    after_help = "EXAMPLES:
+  calc-nexus                          start the interactive calculator
+  calc-nexus \"3x + 5 = 20\"           solve one problem and exit
+  calc-nexus \"-5^2\"                  expressions may start with a minus
+  calc-nexus \"ideal_gas(n = 1 mol, T = 273.15 K, P = 1 atm) to L\"
+
+Inside the calculator, type /examples to see problems for maths, physics and chemistry,
+and /help for everything else."
+)]
 pub struct Cli {
     /// Expression to evaluate once (omit for an interactive session).
+    #[arg(allow_hyphen_values = true)]
     pub expression: Vec<String>,
 
     /// Calculation mode for this run.

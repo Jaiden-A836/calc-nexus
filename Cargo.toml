@@ -11,6 +11,7 @@ categories = ["command-line-utilities", "mathematics"]
 
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
+forge-ui = { git = "https://github.com/Jaiden-A836/forge-ui", rev = "4c13744171dda3187e0624bec35c3f71fcb7c424", default-features = false }
 directories = "6.0.0"
 num-bigint = "0.4"
 num-integer = "0.1.47"

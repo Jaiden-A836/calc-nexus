@@ -70,6 +70,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "directories",
+ "forge-ui",
  "num-bigint",
  "num-integer",
  "num-rational",
@@ -203,6 +204,11 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "forge-ui"
+version = "0.1.0"
+source = "git+https://github.com/Jaiden-A836/forge-ui?rev=4c13744171dda3187e0624bec35c3f71fcb7c424#4c13744171dda3187e0624bec35c3f71fcb7c424"
 
 [[package]]
 name = "getrandom"

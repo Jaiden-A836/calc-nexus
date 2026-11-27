@@ -631,6 +631,30 @@ fn basic_antiderivative(body: &Expr, var: &str) -> Option<(Expr, String)> {
                     "Exponential rule: ∫a^u = a^u / ln(a)".to_string(),
                 ));
             }
+            // sin^2 and cos^2 through the double-angle identity.
+            if let (Expr::Num(n), Expr::Call { name, args }) = (&**rhs, a)
+                && *n == BigRational::from_integer(2.into())
+                && args.len() == 1
+                && let Some(alpha) = linear_inner(strip(&args[0]), var)
+                && (name == "sin" || name == "cos")
+            {
+                let u = strip(&args[0]).clone();
+                let double = Expr::call("sin", vec![Expr::times(Expr::int(2), wrap(u.clone()))]);
+                let quarter = Expr::over(double, Expr::int(4));
+                let half = Expr::over(u, Expr::int(2));
+                let (body, text) = if name == "sin" {
+                    (
+                        Expr::minus(half, quarter),
+                        "Double-angle identity: sin(u)^2 = (1 - cos(2u)) / 2, so ∫sin(u)^2 = u/2 - sin(2u)/4",
+                    )
+                } else {
+                    (
+                        Expr::plus(half, quarter),
+                        "Double-angle identity: cos(u)^2 = (1 + cos(2u)) / 2, so ∫cos(u)^2 = u/2 + sin(2u)/4",
+                    )
+                };
+                return Some((over_inner(body, &alpha), text.to_string()));
+            }
             None
         }
         Expr::Call { name, args } if args.len() == 1 => {
@@ -1480,10 +1504,16 @@ fn limit_at_infinity(
         Item::Text(describe_approach(&samples)),
         format!("Evaluate f at larger and larger values towards {direction}"),
     ));
-    let last = samples.last().expect("non-empty").1;
-    let settled = samples[samples.len() - 3..]
-        .iter()
-        .all(|(_, y)| (y - last).abs() <= 1e-6 * (1.0 + last.abs()));
+    // The earliest run of three samples that agree: later ones can drift from rounding error
+    // (for example (1 + 1/x)^x at x = 1e12).
+    let settled_at = samples.windows(3).find_map(|w| {
+        let y = w[2].1;
+        w.iter()
+            .all(|(_, v)| (v - y).abs() <= 1e-6 * (1.0 + y.abs()))
+            .then_some(y)
+    });
+    let last = settled_at.map_or_else(|| samples.last().expect("non-empty").1, snap_limit);
+    let settled = settled_at.is_some();
     let answer = if settled {
         Answer::Value(crate::value::Value::approx(last))
     } else if samples.windows(2).all(|w| w[1].1.abs() > w[0].1.abs()) && last.abs() > 1e6 {
@@ -1507,6 +1537,16 @@ fn limit_at_infinity(
     s.notices
         .push("This limit was estimated numerically, not derived symbolically.".into());
     Ok(s)
+}
+
+/// Sampling is only good to about 7 digits, so a settled value is rounded to that, and a value
+/// that is just rounding noise around zero is zero.
+fn snap_limit(y: f64) -> f64 {
+    if y.abs() < 1e-5 {
+        return 0.0;
+    }
+    let scale = 10f64.powi(6 - y.abs().log10().floor() as i32);
+    (y * scale).round() / scale
 }
 
 fn check_infinity_numerically(f: &Expr, var: &str, sign: i32, claimed: &Answer) -> Verification {

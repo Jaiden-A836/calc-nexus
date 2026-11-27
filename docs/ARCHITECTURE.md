@@ -31,7 +31,8 @@ input ─▶ lexer ─▶ parser ─▶ Expr ─▶ mode gate ─▶ engine ─�
 | Module | Responsibility |
 |---|---|
 | `main`, `cli` | Arguments, settings overrides, one-shot vs interactive |
-| `session` | One line of input: command or calculation; settings, history, stored values |
+| `session` | One line of input: command or calculation; settings, history, `ans` and `let` names; spoken and textbook forms (`d/dx`, `solve ...`, `what is ...`) are rewritten to calls here |
+| `examples` | The `/examples` topics. Every line is run by `tests/examples.rs`, so the examples cannot drift |
 | `command`, `repl` | Slash commands; `rustyline` loop with history and completion |
 | `config` | `Settings` (mode, auto, precision, angle, format, steps, color, unicode) in TOML |
 | `auto` | The Auto contract and mode suggestions |

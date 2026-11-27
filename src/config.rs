@@ -106,7 +106,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            mode: Mode::Simple,
+            mode: Mode::Solver,
             auto: true,
             precision: 10,
             angle: Angle::Degrees,

@@ -69,10 +69,27 @@ pub fn parse(input: &str, options: ParseOptions) -> Result<Expr, ParseError> {
             return Err(ParseError::new("unmatched `)`", *offset));
         }
         Some(s) => {
-            return Err(ParseError::new(
-                format!("unexpected {}", s.token.describe()),
-                s.offset,
-            ));
+            let thousands = matches!(s.token, Token::Comma)
+                && parser.pos > 0
+                && matches!(parser.tokens[parser.pos - 1].token, Token::Number(_))
+                && matches!(parser.tokens.get(parser.pos + 1), Some(n) if matches!(n.token, Token::Number(_)));
+            let misspelled = match parser.pos.checked_sub(1).map(|p| &parser.tokens[p].token) {
+                Some(Token::Ident(name)) => {
+                    crate::mode::closest_name(name).map(|near| (name.clone(), near))
+                }
+                _ => None,
+            };
+            let message = if thousands {
+                "unexpected `,` (write 1000 or 1_000, not 1,000)".to_string()
+            } else if let Some((name, near)) = misspelled {
+                format!(
+                    "unexpected {}; `{name}` is not known, did you mean `{near}`?",
+                    s.token.describe()
+                )
+            } else {
+                format!("unexpected {}", s.token.describe())
+            };
+            return Err(ParseError::new(message, s.offset));
         }
     }
     Ok(if statements.len() == 1 {
@@ -154,6 +171,20 @@ impl Parser {
         self.peek().map_or(self.end, |s| s.offset)
     }
 
+    /// True when the token `ahead` places on can begin an operand (so `10 % 3` is a remainder,
+    /// while `20% of 50` and `5%` are percentages).
+    fn starts_operand(&self, ahead: usize) -> bool {
+        match self.peek_at(ahead) {
+            Some(Token::Number(_) | Token::LParen | Token::LBracket) => true,
+            Some(Token::Ident(w)) => !is_keyword(w),
+            Some(Token::Minus) => matches!(
+                self.peek_at(ahead + 1),
+                Some(Token::Number(_) | Token::LParen | Token::Ident(_))
+            ),
+            _ => false,
+        }
+    }
+
     fn peek_keyword(&self, word: &str) -> bool {
         matches!(self.peek_token(), Some(Token::Ident(n)) if n.eq_ignore_ascii_case(word))
     }
@@ -227,12 +258,51 @@ impl Parser {
         let mut lhs = self.unary()?;
         loop {
             match self.peek_token() {
+                Some(Token::Percent) => {
+                    self.bump();
+                    let rhs = self.unary()?;
+                    lhs = Expr::Call {
+                        name: "mod".into(),
+                        args: vec![lhs, rhs],
+                    };
+                    continue;
+                }
+                Some(Token::Ident(w))
+                    if (w.eq_ignore_ascii_case("mod") || w.eq_ignore_ascii_case("choose"))
+                        && self.starts_operand(1) =>
+                {
+                    let name = if w.eq_ignore_ascii_case("mod") {
+                        "mod"
+                    } else {
+                        "ncr"
+                    };
+                    self.bump();
+                    let rhs = self.unary()?;
+                    lhs = Expr::Call {
+                        name: name.into(),
+                        args: vec![lhs, rhs],
+                    };
+                    continue;
+                }
                 Some(Token::Star) => {
                     self.bump();
                 }
                 Some(Token::Slash) => {
                     self.bump();
                     let rhs = self.unary()?;
+                    let next_is_name = matches!(self.peek_token(), Some(Token::Ident(n))
+                        if !is_keyword(n)
+                            && !n.eq_ignore_ascii_case("mod")
+                            && !n.eq_ignore_ascii_case("choose"));
+                    if self.options.shorthand
+                        && (next_is_name || matches!(self.peek_token(), Some(Token::LParen)))
+                        && self.can_imply_multiplication(&rhs)
+                    {
+                        return Err(ParseError::new(
+                            "ambiguous: a division followed by a product; add brackets, for example (a/b)c or a/(bc)",
+                            self.offset(),
+                        ));
+                    }
                     lhs = Expr::binary(BinOp::Div, lhs, rhs);
                     continue;
                 }
@@ -308,6 +378,7 @@ impl Parser {
         let mut expr = self.atom()?;
         loop {
             match self.peek_token() {
+                Some(Token::Percent) if self.starts_operand(1) => break,
                 Some(Token::Percent) => expr = Expr::Percent(Box::new(expr)),
                 Some(Token::Bang) => expr = Expr::Factorial(Box::new(expr)),
                 _ => break,
@@ -340,6 +411,11 @@ impl Parser {
                 Ok(Expr::Group(Box::new(inner)))
             }
             Token::LBracket => self.bracket(spanned.offset),
+            Token::Bar => {
+                let inner = self.convert()?;
+                self.expect(&Token::Bar, spanned.offset, "missing the closing `|`")?;
+                Ok(Expr::call("abs", vec![inner]))
+            }
             other => Err(ParseError::new(
                 format!("expected a value but found {}", other.describe()),
                 spanned.offset,
@@ -369,6 +445,31 @@ impl Parser {
             }
             let args = self.arguments(open)?;
             return Ok(Expr::Call { name, args });
+        }
+        // `sinn(30)`, `newtn2(...)`: a misspelled function is an error, not a product.
+        if called
+            && !known_fn
+            && raw.chars().count() >= 3
+            && self.options.shorthand
+            && let Some(near) = crate::mode::closest_name(&raw)
+        {
+            let at = self.pos.checked_sub(1).map_or(0, |p| self.tokens[p].offset);
+            return Err(ParseError::new(
+                format!("unknown function `{raw}`; did you mean `{near}`?"),
+                at,
+            ));
+        }
+        // `sin 30`, `sqrt 16`: a one-argument function written without brackets.
+        if known_fn
+            && !called
+            && crate::engine::functions::arity(&lower) == Some((1, 1))
+            && self.starts_operand(0)
+        {
+            let arg = self.unary()?;
+            return Ok(Expr::Call {
+                name: lower,
+                args: vec![arg],
+            });
         }
         Ok(Expr::Ident(match lower.as_str() {
             "pi" => lower,

@@ -635,9 +635,22 @@ impl<'a> Matrices<'a> {
                 "only square matrices can be raised to a power".into(),
             ));
         }
-        let k = n.is_integer().then(|| n.to_integer().to_i64()).flatten().filter(|k| (0..=MAX_POWER).contains(k)).ok_or_else(|| {
-            EvalError::Unsupported(format!("matrix powers must be whole numbers from 0 to {MAX_POWER} (use inv for negative powers)"))
-        })?;
+        let k = n
+            .is_integer()
+            .then(|| n.to_integer().to_i64())
+            .flatten()
+            .filter(|k| (-MAX_POWER..=MAX_POWER).contains(k))
+            .ok_or_else(|| {
+                EvalError::Unsupported(format!(
+                    "matrix powers must be whole numbers from -{MAX_POWER} to {MAX_POWER}"
+                ))
+            })?;
+        // A negative power is the inverse raised to the positive power.
+        let (x, k) = if k < 0 {
+            (self.inverse(lhs, x)?, -k)
+        } else {
+            (x, k)
+        };
         let name = self.name_for(lhs);
         self.steps.push(Step::note(
             label(&name, mat_item(&x)),

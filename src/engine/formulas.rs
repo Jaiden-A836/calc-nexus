@@ -591,6 +591,269 @@ static FORMULAS: &[Formula] = &[
         ],
         sample: &[("V", 24.0), ("l", 4.0), ("w", 3.0), ("h", 2.0)],
     },
+    Formula {
+        id: "ideal_gas",
+        title: "Ideal gas law",
+        category: "chemistry",
+        equation: "P*V = n*R*T",
+        vars: &[
+            v("P", "pressure", "Pa"),
+            v("V", "volume", "m^3"),
+            v("n", "amount of gas", "mol"),
+            Var {
+                symbol: "R",
+                name: "gas constant",
+                unit: "J/mol/K",
+                default: Some("8.314462618 J/mol/K"),
+            },
+            v("T", "temperature", "K"),
+        ],
+        solutions: &[
+            ("P", "n*R*T/V"),
+            ("V", "n*R*T/P"),
+            ("n", "P*V/(R*T)"),
+            ("T", "P*V/(n*R)"),
+        ],
+        sample: &[
+            ("P", 100000.0),
+            ("V", 0.049884),
+            ("n", 2.0),
+            ("R", 8.314),
+            ("T", 300.0),
+        ],
+    },
+    Formula {
+        id: "boyle",
+        title: "Boyle's law (constant temperature)",
+        category: "chemistry",
+        equation: "P1*V1 = P2*V2",
+        vars: &[
+            v("P1", "initial pressure", "Pa"),
+            v("V1", "initial volume", "m^3"),
+            v("P2", "final pressure", "Pa"),
+            v("V2", "final volume", "m^3"),
+        ],
+        solutions: &[
+            ("P1", "P2*V2/V1"),
+            ("V1", "P2*V2/P1"),
+            ("P2", "P1*V1/V2"),
+            ("V2", "P1*V1/P2"),
+        ],
+        sample: &[("P1", 100.0), ("V1", 2.0), ("P2", 50.0), ("V2", 4.0)],
+    },
+    Formula {
+        id: "combined_gas",
+        title: "Combined gas law",
+        category: "chemistry",
+        equation: "P1*V1/T1 = P2*V2/T2",
+        vars: &[
+            v("P1", "initial pressure", "Pa"),
+            v("V1", "initial volume", "m^3"),
+            v("T1", "initial temperature", "K"),
+            v("P2", "final pressure", "Pa"),
+            v("V2", "final volume", "m^3"),
+            v("T2", "final temperature", "K"),
+        ],
+        solutions: &[
+            ("P1", "P2*V2*T1/(T2*V1)"),
+            ("V1", "P2*V2*T1/(T2*P1)"),
+            ("T1", "P1*V1*T2/(P2*V2)"),
+            ("P2", "P1*V1*T2/(T1*V2)"),
+            ("V2", "P1*V1*T2/(T1*P2)"),
+            ("T2", "P2*V2*T1/(P1*V1)"),
+        ],
+        sample: &[
+            ("P1", 100.0),
+            ("V1", 2.0),
+            ("T1", 300.0),
+            ("P2", 200.0),
+            ("V2", 1.5),
+            ("T2", 450.0),
+        ],
+    },
+    Formula {
+        id: "molarity",
+        title: "Molarity (concentration)",
+        category: "chemistry",
+        equation: "c = n/V",
+        vars: &[
+            v("c", "concentration", "mol/L"),
+            v("n", "amount of solute", "mol"),
+            v("V", "volume of solution", "L"),
+        ],
+        solutions: &[("c", "n/V"), ("n", "c*V"), ("V", "n/c")],
+        sample: &[("c", 2.0), ("n", 1.0), ("V", 0.5)],
+    },
+    Formula {
+        id: "amount",
+        title: "Moles from mass and molar mass",
+        category: "chemistry",
+        equation: "n = m/M",
+        vars: &[
+            v("n", "amount", "mol"),
+            v("m", "mass", "g"),
+            v("M", "molar mass", "g/mol"),
+        ],
+        solutions: &[("n", "m/M"), ("m", "n*M"), ("M", "m/n")],
+        sample: &[("n", 2.0), ("m", 36.0), ("M", 18.0)],
+    },
+    Formula {
+        id: "dilution",
+        title: "Dilution",
+        category: "chemistry",
+        equation: "c1*V1 = c2*V2",
+        vars: &[
+            v("c1", "initial concentration", "mol/L"),
+            v("V1", "initial volume", "L"),
+            v("c2", "final concentration", "mol/L"),
+            v("V2", "final volume", "L"),
+        ],
+        solutions: &[
+            ("c1", "c2*V2/V1"),
+            ("V1", "c2*V2/c1"),
+            ("c2", "c1*V1/V2"),
+            ("V2", "c1*V1/c2"),
+        ],
+        sample: &[("c1", 2.0), ("V1", 0.5), ("c2", 1.0), ("V2", 1.0)],
+    },
+    Formula {
+        id: "density",
+        title: "Density",
+        category: "chemistry",
+        equation: "rho = m/V",
+        vars: &[
+            v("rho", "density", "kg/m^3"),
+            v("m", "mass", "kg"),
+            v("V", "volume", "m^3"),
+        ],
+        solutions: &[("rho", "m/V"), ("m", "rho*V"), ("V", "m/rho")],
+        sample: &[("rho", 1000.0), ("m", 5.0), ("V", 0.005)],
+    },
+    Formula {
+        id: "specific_heat",
+        title: "Heat needed to change temperature",
+        category: "energy",
+        equation: "Q = m*c*dT",
+        vars: &[
+            v("Q", "heat", "J"),
+            v("m", "mass", "kg"),
+            v("c", "specific heat", "J/kg/K"),
+            v("dT", "temperature change", "K"),
+        ],
+        solutions: &[
+            ("Q", "m*c*dT"),
+            ("m", "Q/(c*dT)"),
+            ("c", "Q/(m*dT)"),
+            ("dT", "Q/(m*c)"),
+        ],
+        sample: &[("Q", 84000.0), ("m", 2.0), ("c", 4200.0), ("dT", 10.0)],
+    },
+    Formula {
+        id: "wave_speed",
+        title: "Wave speed",
+        category: "waves",
+        equation: "v = f*wl",
+        vars: &[
+            v("v", "wave speed", "m/s"),
+            v("f", "frequency", "Hz"),
+            v("wl", "wavelength", "m"),
+        ],
+        solutions: &[("v", "f*wl"), ("f", "v/wl"), ("wl", "v/f")],
+        sample: &[("v", 340.0), ("f", 170.0), ("wl", 2.0)],
+    },
+    Formula {
+        id: "photon_energy",
+        title: "Photon energy",
+        category: "waves",
+        equation: "E = h*f",
+        vars: &[
+            v("E", "energy", "J"),
+            Var {
+                symbol: "h",
+                name: "Planck constant",
+                unit: "J*s",
+                default: Some("6.62607015e-34 J*s"),
+            },
+            v("f", "frequency", "Hz"),
+        ],
+        solutions: &[("E", "h*f"), ("f", "E/h")],
+        sample: &[
+            ("E", 6.62607015e-19),
+            ("h", 6.62607015e-34),
+            ("f", 1000000000000000.0),
+        ],
+    },
+    Formula {
+        id: "mass_energy",
+        title: "Mass-energy equivalence",
+        category: "energy",
+        equation: "E = m*c^2",
+        vars: &[
+            v("E", "energy", "J"),
+            v("m", "mass", "kg"),
+            Var {
+                symbol: "c",
+                name: "speed of light",
+                unit: "m/s",
+                default: Some("299792458 m/s"),
+            },
+        ],
+        solutions: &[("E", "m*c^2"), ("m", "E/c^2")],
+        sample: &[("E", 9e+16), ("m", 1.0), ("c", 300000000.0)],
+    },
+    Formula {
+        id: "coulomb",
+        title: "Coulomb's law",
+        category: "electricity",
+        equation: "F = k*q1*q2/r^2",
+        vars: &[
+            v("F", "force", "N"),
+            Var {
+                symbol: "k",
+                name: "Coulomb constant",
+                unit: "N*m^2/C^2",
+                default: Some("8.9875517923e9 N*m^2/C^2"),
+            },
+            v("q1", "first charge", "C"),
+            v("q2", "second charge", "C"),
+            v("r", "distance", "m"),
+        ],
+        solutions: &[
+            ("F", "k*q1*q2/r^2"),
+            ("q1", "F*r^2/(k*q2)"),
+            ("q2", "F*r^2/(k*q1)"),
+            ("r", "sqrt(k*q1*q2/F)"),
+        ],
+        sample: &[
+            ("F", 0.002),
+            ("k", 9000000000.0),
+            ("q1", 1e-06),
+            ("q2", 2e-06),
+            ("r", 3.0),
+        ],
+    },
+    Formula {
+        id: "thin_lens",
+        title: "Thin lens equation",
+        category: "waves",
+        equation: "f = u*v/(u+v)",
+        vars: &[
+            v("f", "focal length", "m"),
+            v("u", "object distance", "m"),
+            v("v", "image distance", "m"),
+        ],
+        solutions: &[("f", "u*v/(u+v)"), ("u", "f*v/(v-f)"), ("v", "f*u/(u-f)")],
+        sample: &[("f", 2.0), ("u", 3.0), ("v", 6.0)],
+    },
+    Formula {
+        id: "pendulum",
+        title: "Pendulum period",
+        category: "motion",
+        equation: "T = 2*pi*sqrt(L/g)",
+        vars: &[v("T", "period", "s"), v("L", "length", "m"), G_STD],
+        solutions: &[("T", "2*pi*sqrt(L/g)"), ("L", "g*(T/(2*pi))^2")],
+        sample: &[("T", 2.007089923154493), ("L", 1.0), ("g", 9.8)],
+    },
 ];
 
 /// Formulas the user defined in `definitions.toml`. Leaked for the life of the program, like
@@ -895,6 +1158,18 @@ pub fn formula_command(
     fractions: bool,
     angle: Angle,
 ) -> Result<Solution, EvalError> {
+    formula_command_in(f, args, fractions, angle, None)
+}
+
+/// Like [`formula_command`], giving the answer in `out` (for example litres) when it has the
+/// same dimension as the variable's own unit.
+pub fn formula_command_in(
+    f: &'static Formula,
+    args: &[Expr],
+    fractions: bool,
+    angle: Angle,
+    out: Option<&Unit>,
+) -> Result<Solution, EvalError> {
     let env = Env { angle, auto: false };
     let mut givens: BTreeMap<String, Given> = BTreeMap::new();
     let mut unknown: Option<String> = None;
@@ -1137,15 +1412,62 @@ pub fn formula_command(
         });
         result_value = converted;
     }
+    // With no `to <unit>`, answer in the unit the user already used for that kind of quantity.
+    let preferred: Option<Unit> = match (out, &result_value.unit) {
+        (None, Some(have)) => givens
+            .values()
+            .filter_map(|g| g.value.unit.clone())
+            .find(|u| u.dim() == have.dim() && u != have && !u.is_offset_scale()),
+        _ => None,
+    };
+    let out = out.or(preferred.as_ref());
+    if let (Some(target), Some(have)) = (out, &result_value.unit) {
+        if have.dim() != target.dim() {
+            return Err(EvalError::IncompatibleUnits(format!(
+                "{unknown} is a {}, so it cannot be shown in {}",
+                dim_name(&have.dim()),
+                target.display(false)
+            )));
+        }
+        if have != target {
+            let converted = super::arithmetic::convert_value(&result_value, target)?;
+            steps.push(Step {
+                item: Item::Equation(label.clone(), Expr::from_value(&converted)),
+                op: Op::Convert {
+                    from: result_value.clone(),
+                    to: converted.clone(),
+                },
+            });
+            result_value = converted;
+        }
+    }
     let mut items = Vec::new();
     match (&reduced.answer, &reduced.exact_form) {
-        _ if result_value.is_exact() => items.push(Item::Equation(
+        _ if result_value.is_exact() && is_short(&result_value) => items.push(Item::Equation(
             label.clone(),
             Expr::from_value(&result_value),
         )),
+        _ if result_value.is_exact() => items.push(Item::Approx {
+            label: Some(unknown.clone()),
+            value: result_value.scalar.to_f64(),
+            unit: result_value.unit.clone(),
+        }),
         (_, exact) => {
             if let Some(exact) = exact {
-                items.push(Item::Equation(label.clone(), exact.clone()));
+                match pi_coefficient(exact, result_value.scalar.to_f64()) {
+                    Some(text) => {
+                        let unit = result_value
+                            .unit
+                            .as_ref()
+                            .map(|u| format!(" {}", u.display(false)))
+                            .unwrap_or_default();
+                        items.push(Item::Text(format!(
+                            "{} = {text}{unit}",
+                            expr_text(&label, fractions)
+                        )));
+                    }
+                    None => items.push(Item::Equation(label.clone(), exact.clone())),
+                }
             }
             items.push(Item::Approx {
                 label: Some(unknown.clone()),
@@ -1194,6 +1516,41 @@ pub fn formula_command(
             .push("No units were given, so the result is a plain number.".into());
     }
     Ok(s)
+}
+
+/// `9π` or `32π/3` for a result that is a small rational multiple of pi (and nothing else).
+fn pi_coefficient(exact: &Expr, approx: f64) -> Option<String> {
+    if exact.names() != ["pi"] || !approx.is_finite() {
+        return None;
+    }
+    let ratio = approx / std::f64::consts::PI;
+    for d in 1..=60i64 {
+        let n = (ratio * d as f64).round();
+        if n != 0.0 && (ratio - n / d as f64).abs() < 1e-12 * ratio.abs().max(1.0) {
+            let n = n as i64;
+            let g = gcd_i64(n.abs(), d);
+            let (n, d) = (n / g, d / g);
+            let top = match n {
+                1 => "π".to_string(),
+                -1 => "-π".to_string(),
+                _ => format!("{n}π"),
+            };
+            return Some(if d == 1 { top } else { format!("{top}/{d}") });
+        }
+    }
+    None
+}
+
+fn gcd_i64(a: i64, b: i64) -> i64 {
+    if b == 0 { a } else { gcd_i64(b, a % b) }
+}
+
+/// True when an exact value is short enough to read (`3/8`, `250`) rather than a long fraction.
+fn is_short(v: &Value) -> bool {
+    match &v.scalar {
+        Scalar::Exact(r) => r.numer().to_string().len() + r.denom().to_string().len() <= 16,
+        Scalar::Approx(_) => true,
+    }
 }
 
 fn qty_text(v: &Value) -> Expr {

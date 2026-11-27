@@ -7,6 +7,7 @@ pub mod config;
 pub mod definitions;
 pub mod engine;
 pub mod error;
+pub mod examples;
 pub mod expr;
 pub mod lexer;
 pub mod mode;

@@ -22,6 +22,7 @@ pub fn arity(name: &str) -> Option<(usize, usize)> {
         "root" => (2, 2),
         "log" | "round" => (1, 2),
         "min" | "max" => (1, usize::MAX),
+        "mod" | "gcd" | "lcm" | "ncr" | "npr" => (2, 2),
         _ => return None,
     })
 }
@@ -201,6 +202,13 @@ pub fn exact(
                 return Ok(None);
             };
             Some((value(factorial(x)?), None))
+        }
+        "mod" | "gcd" | "lcm" | "ncr" | "npr" => {
+            let (Scalar::Exact(x), Scalar::Exact(y)) = (plain(name, a)?, plain(name, &args[1])?)
+            else {
+                return Ok(None);
+            };
+            Some((value(integer_function(name, x, y)?), None))
         }
         "sin" | "cos" | "tan" => {
             let Scalar::Exact(x) = plain(name, a)? else {
@@ -469,6 +477,23 @@ pub fn float(name: &str, args: &[f64], angle: Angle) -> Result<f64, EvalError> {
             let scale = 10f64.powi(args.get(1).copied().unwrap_or(0.0) as i32);
             (x * scale).round() / scale
         }
+        "mod" => {
+            let y = args[1];
+            if y == 0.0 {
+                return domain("cannot take a remainder by zero");
+            }
+            x - y * (x / y).floor()
+        }
+        "gcd" | "lcm" | "ncr" | "npr" => {
+            let y = args[1];
+            if x.fract() != 0.0 || y.fract() != 0.0 {
+                return domain("this function needs whole numbers");
+            }
+            let to_big = |f: f64| BigRational::from_integer(BigInt::from(f as i64));
+            integer_function(name, &to_big(x), &to_big(y))?
+                .to_f64()
+                .unwrap_or(f64::NAN)
+        }
         "min" => args.iter().copied().fold(f64::INFINITY, f64::min),
         "max" => args.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         "rad" => x.to_radians(),
@@ -510,6 +535,64 @@ pub fn float_value(name: &str, args: &[Value], angle: Angle) -> Result<Value, Ev
         scalar: Scalar::Approx(float(name, &floats, angle)?),
         unit,
     })
+}
+
+fn whole(name: &str, x: &BigRational) -> Result<BigInt, EvalError> {
+    if x.is_integer() {
+        Ok(x.to_integer())
+    } else {
+        Err(EvalError::Domain(format!(
+            "{name} needs whole numbers (got {x})"
+        )))
+    }
+}
+
+/// `mod`, `gcd`, `lcm`, `ncr` and `npr` on exact values. `mod` takes the sign of the divisor
+/// (`-1 mod 3 = 2`) and accepts any exact numbers; the others need whole numbers.
+fn integer_function(
+    name: &str,
+    x: &BigRational,
+    y: &BigRational,
+) -> Result<BigRational, EvalError> {
+    if name == "mod" {
+        if y.is_zero() {
+            return Err(EvalError::Domain("cannot take a remainder by zero".into()));
+        }
+        return Ok(x - y * (x / y).floor());
+    }
+    let (a, b) = (whole(name, x)?, whole(name, y)?);
+    let r = match name {
+        "gcd" => a.gcd(&b),
+        "lcm" => a.lcm(&b),
+        _ => {
+            if a.is_negative() || b.is_negative() || b > a {
+                return Err(EvalError::Domain(format!("{name}(n, k) needs 0 <= k <= n")));
+            }
+            if a > BigInt::from(MAX_FACTORIAL) {
+                return Err(EvalError::Domain(format!(
+                    "{name}: n is too large (limit {MAX_FACTORIAL})"
+                )));
+            }
+            let k = b.to_u32().unwrap_or(0);
+            let n = a.clone();
+            let mut falling = BigInt::one();
+            let mut i = BigInt::zero();
+            while i < BigInt::from(k) {
+                falling *= &n - &i;
+                i += 1;
+            }
+            if name == "npr" {
+                falling
+            } else {
+                let mut kfact = BigInt::one();
+                for j in 2..=k {
+                    kfact *= j;
+                }
+                falling / kfact
+            }
+        }
+    };
+    Ok(BigRational::from_integer(r))
 }
 
 /// Greatest-common-divisor helper for ratios.

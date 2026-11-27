@@ -154,8 +154,46 @@ pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
     }
 }
 
+/// `sum(1/k^2, k, 1, 10)` and `prod(k, k, 1, 5)`: writes the terms out so the ordinary
+/// arithmetic shows each step.
+fn expand_series(expr: &Expr) -> Option<Expr> {
+    use crate::expr::BinOp;
+    use num_traits::ToPrimitive;
+    let Expr::Call { name, args } = expr else {
+        return None;
+    };
+    let op = match name.as_str() {
+        "sum" => BinOp::Add,
+        "prod" => BinOp::Mul,
+        _ => return None,
+    };
+    let [body, Expr::Ident(var), Expr::Num(lo), Expr::Num(hi)] = args.as_slice() else {
+        return None;
+    };
+    let (lo, hi) = (lo.to_integer().to_i64()?, hi.to_integer().to_i64()?);
+    if !lo_hi_whole(args) || hi < lo || hi - lo >= 300 {
+        return None;
+    }
+    let term = |i: i64| Expr::group(body.substitute(var, &Expr::int(i)));
+    let mut total = term(lo);
+    for i in lo + 1..=hi {
+        total = Expr::binary(op, total, term(i));
+    }
+    Some(total)
+}
+
+fn lo_hi_whole(args: &[Expr]) -> bool {
+    matches!((&args[2], &args[3]), (Expr::Num(a), Expr::Num(b)) if a.is_integer() && b.is_integer())
+}
+
 fn solve_real(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
-    let expr = parse_input(input, &ctx)?;
+    let mut expr = parse_input(input, &ctx)?;
+    if let Some(series) = expand_series(&expr) {
+        if ctx.mode < Mode::Solver {
+            return Err(restricted("sum and prod", Mode::Solver, ctx.mode));
+        }
+        expr = series;
+    }
     let fractions = prefers_fractions(input, &expr);
     let plain = |solution| {
         Ok(Outcome {
@@ -214,6 +252,20 @@ fn solve_real(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
             angle: ctx.angle,
         };
         return plain(equation::solve_equation(l, r, None, &settings)?);
+    }
+    // A formula answer in the unit you want: `ideal_gas(...) to L`.
+    if let Expr::Convert(inner, target) = &expr
+        && let Expr::Call { name, args } = &**inner
+        && let Some(formula) = formulas::find(name)
+    {
+        check_mode(inner, &ctx)?;
+        return plain(formulas::formula_command_in(
+            formula,
+            args,
+            fractions,
+            ctx.angle,
+            Some(target),
+        )?);
     }
     check_mode(&expr, &ctx)?;
 
@@ -313,6 +365,9 @@ fn check_mode(expr: &Expr, ctx: &Context<'_>) -> Result<(), CalcError> {
                         "`{name}` is not a known unit, so the conversion cannot be done (see /units)"
                     ))
                     .into());
+                }
+                if ctx.mode < Mode::Solver && name.chars().count() >= 3 {
+                    return Err(EvalError::UnknownName(name.to_string()).into());
                 }
                 if ctx.mode < Mode::Solver {
                     return Err(restricted(

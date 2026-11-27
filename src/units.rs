@@ -30,6 +30,10 @@ pub struct UnitDef {
 }
 
 impl UnitDef {
+    pub fn dimension(&self) -> Dim {
+        self.dim
+    }
+
     pub fn symbol(&self) -> &'static str {
         self.names[0]
     }
@@ -175,6 +179,55 @@ pub static UNITS: &[UnitDef] = &[
     u(&["ohm", "ohms", "Ω"], OHM, 1, 1),
     u(&["kohm", "kΩ"], OHM, 1000, 1),
     u(&["F", "farad", "farads"], FARAD, 1, 1),
+    // ----- more lengths, volumes, masses, pressures, forces and energies -----
+    u(&["angstrom", "Å"], LEN, 1, 10_000_000_000),
+    u(&["au"], LEN, 149_597_870_700, 1),
+    u(&["ly"], LEN, 9_460_730_472_580_800, 1),
+    u(
+        &["gal", "gallon", "gallons"],
+        VOL,
+        3_785_411_784,
+        1_000_000_000_000,
+    ),
+    u(
+        &["qt", "quart", "quarts"],
+        VOL,
+        946_352_946,
+        1_000_000_000_000,
+    ),
+    u(
+        &["pt", "pint", "pints"],
+        VOL,
+        473_176_473,
+        1_000_000_000_000,
+    ),
+    u(&["cup", "cups"], VOL, 2_365_882_365, 10_000_000_000_000),
+    u(&["floz"], VOL, 295_735_295_625, 10_000_000_000_000_000),
+    u(&["tbsp"], VOL, 1_478_676_478_125, 100_000_000_000_000_000),
+    u(&["tsp"], VOL, 492_892_159_375, 100_000_000_000_000_000),
+    u(&["dL", "dl"], VOL, 1, 10_000),
+    u(&["uL", "µL", "μL"], VOL, 1, 1_000_000_000),
+    u(&["ug", "µg", "μg"], MASS, 1, 1_000_000_000),
+    u(
+        &["amu", "Da"],
+        MASS,
+        16_605_390_666,
+        10_000_000_000_000_000_000_000_000_000_000_000_000,
+    ),
+    u(&["mmol"], MOL, 1, 1000),
+    u(&["psi"], PRESSURE, 6_894_757_293_168, 1_000_000_000),
+    u(&["mmHg"], PRESSURE, 133_322_387_415, 1_000_000_000),
+    u(&["torr"], PRESSURE, 101_325, 760),
+    u(&["lbf"], FORCE, 44_482_216_152_605, 10_000_000_000_000),
+    u(&["kgf"], FORCE, 980_665, 100_000),
+    u(&["dyn"], FORCE, 1, 100_000),
+    u(&["BTU", "btu"], ENERGY, 105_505_585_262, 100_000_000),
+    u(&["erg"], ENERGY, 1, 10_000_000),
+    u(&["MeV"], ENERGY, 1_602_176_634, 10i128.pow(22)),
+    u(&["hp"], POWER, 74_569_987_158_227, 100_000_000_000),
+    u(&["GHz"], FREQ, 1_000_000_000, 1),
+    u(&["T", "tesla"], dim(0, 1, -2, -1, 0, 0), 1, 1),
+    u(&["H", "henry"], dim(2, 1, -2, -2, 0, 0), 1, 1),
 ];
 
 /// Units that name a coherent derived dimension, in preference order.

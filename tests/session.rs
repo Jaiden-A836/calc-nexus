@@ -18,10 +18,10 @@ fn defaults_match_the_specified_startup_state() {
     let s = session();
     assert!(s.settings().auto);
     let banner = s.banner();
-    assert!(banner.contains("Mode       Simple"));
+    assert!(banner.contains("Mode       Solver"));
     assert!(banner.contains("Auto       ON"));
     assert!(banner.contains("Precision  10 decimal places"));
-    assert!(banner.contains("/help for commands"));
+    assert!(banner.contains("/help"));
 }
 
 #[test]
@@ -34,6 +34,7 @@ fn calculates_with_working_and_answer() {
 #[test]
 fn mode_gating_and_auto_suggestion() {
     let mut s = session();
+    s.handle("/mode simple");
     let Reply::Error(text) = s.handle("sin(1)") else {
         panic!("expected error")
     };
@@ -239,4 +240,56 @@ fn long_sums_stay_responsive() {
         })
         .unwrap();
     handle.join().unwrap();
+}
+
+fn answer(s: &mut Session, line: &str) -> String {
+    match s.handle(line) {
+        Reply::Output(text) => text,
+        Reply::Error(text) => panic!("{line}: {text}"),
+        _ => panic!("{line}: no output"),
+    }
+}
+
+#[test]
+fn ans_reuses_the_previous_answer() {
+    let mut s = session();
+    let Reply::Error(text) = s.handle("ans + 1") else {
+        panic!("expected error")
+    };
+    assert!(text.contains("no previous answer") || text.contains("there is none"));
+    answer(&mut s, "2 + 3");
+    assert!(answer(&mut s, "ans * 4").contains("Answer   20"));
+    assert!(answer(&mut s, "ANS + 1").contains("Answer   21"));
+}
+
+#[test]
+fn remainder_and_integer_functions() {
+    let mut s = session();
+    s.handle("/mode simple");
+    for (input, expected) in [
+        ("10 % 3", "Answer   1"),
+        ("10 mod 3", "Answer   1"),
+        ("-7 mod 3", "Answer   2"),
+        ("gcd(12, 18)", "Answer   6"),
+        ("lcm(4, 6)", "Answer   12"),
+        ("20% of 50", "Answer   10"),
+        ("5%", "Answer   0.05"),
+    ] {
+        assert!(answer(&mut s, input).contains(expected), "{input}");
+    }
+    s.handle("/mode scientific");
+    assert!(answer(&mut s, "ncr(5, 2)").contains("Answer   10"));
+    assert!(answer(&mut s, "npr(5, 2)").contains("Answer   20"));
+}
+
+#[test]
+fn number_forms() {
+    let mut s = session();
+    assert!(answer(&mut s, "2 ** 10").contains("Answer   1024"));
+    assert!(answer(&mut s, "0x1F + 0b101").contains("Answer   36"));
+    assert!(answer(&mut s, "1_000 + 5").contains("Answer   1005"));
+    let Reply::Error(text) = s.handle("1,000 + 5") else {
+        panic!("expected error")
+    };
+    assert!(text.contains("1_000"));
 }

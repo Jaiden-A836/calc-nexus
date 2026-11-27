@@ -17,6 +17,7 @@ pub mod reference;
 pub mod render;
 pub mod repl;
 pub mod session;
+pub mod shortcuts;
 pub mod solution;
 pub mod terminal;
 pub mod theme;

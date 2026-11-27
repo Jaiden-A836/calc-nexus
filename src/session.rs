@@ -178,6 +178,7 @@ impl Session {
         if line.eq_ignore_ascii_case("let") {
             return self.define("");
         }
+        let line = &line.replace('∞', "inf");
         let bare = bare_solve(line);
         let rewritten = natural(bare.as_deref().unwrap_or_else(|| strip_lead_in(line)));
         let line = rewritten.as_str();
@@ -188,6 +189,21 @@ impl Session {
             with_names = substitute_names(line, &self.lets);
             with_names.as_str()
         };
+        let taken = |name: &str| self.lets.contains_key(name) || self.vars.contains_key(name);
+        let expanded = match crate::shortcuts::expand(line, &taken) {
+            Ok(text) => text,
+            Err(message) => return Reply::Error(r.error_line(&message)),
+        };
+        // In an equation `tau` and `phi` are far more likely unknowns (torque, an angle) than
+        // the constants, so only the long physical names are written out there.
+        let is_equation = expanded.contains(['=', '<', '>', ';']);
+        let kept = |name: &str| {
+            taken(name)
+                || (is_equation
+                    && crate::shortcuts::find_constant(name).is_some_and(|c| c.group == "math"))
+        };
+        let with_constants = substitute_with(&expanded, &crate::shortcuts::constants(&kept), false);
+        let line = with_constants.as_str();
         let substituted;
         let line = match &self.last {
             Some(last) if mentions_ans(line) => {
@@ -571,6 +587,15 @@ impl Session {
 /// Replaces remembered names (from `let`) in `line`. A name directly after a number is left
 /// alone so `5 m` stays five metres, and so are `name = ...` arguments and conversion targets.
 fn substitute_names(line: &str, names: &std::collections::BTreeMap<String, String>) -> String {
+    substitute_with(line, names, true)
+}
+
+/// [`substitute_names`], optionally also replacing a name that follows a number (`2 tau`).
+fn substitute_with(
+    line: &str,
+    names: &std::collections::BTreeMap<String, String>,
+    protect_units: bool,
+) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -590,7 +615,7 @@ fn substitute_names(line: &str, names: &std::collections::BTreeMap<String, Strin
                 .copied()
                 .collect();
             let argument_name = rest.first() == Some(&'=') && rest.get(1) != Some(&'=');
-            let after_number = before.is_some_and(|b| b.is_ascii_digit());
+            let after_number = protect_units && before.is_some_and(|b| b.is_ascii_digit());
             let after_unit_word = matches!(previous_word.as_str(), "to" | "in");
             match names.get(&word) {
                 Some(text) if !argument_name && !after_number && !after_unit_word => {
@@ -629,6 +654,42 @@ fn is_one_call(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Spoken whole-number questions as calls.
+fn natural_number_question(lower: &str) -> Option<String> {
+    let lower = lower.trim().trim_end_matches('?').trim();
+    let whole = |text: &str| {
+        let t = text.trim().replace('_', "");
+        (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit())).then_some(t)
+    };
+    if let Some(rest) = lower.strip_prefix("is ")
+        && let Some(n) = rest
+            .strip_suffix(" prime")
+            .or_else(|| rest.strip_suffix(" a prime"))
+            .or_else(|| rest.strip_suffix(" a prime number"))
+            .and_then(whole)
+    {
+        return Some(format!("isprime({n})"));
+    }
+    for (prefix, name) in [
+        ("prime factors of ", "factors"),
+        ("prime factorization of ", "factors"),
+        ("prime factorisation of ", "factors"),
+        ("divisors of ", "divisors"),
+        ("factors of ", "divisors"),
+        ("next prime after ", "nextprime"),
+        ("next prime ", "nextprime"),
+        ("totient of ", "totient"),
+        ("fibonacci of ", "fib"),
+        ("fibonacci ", "fib"),
+        ("digit sum of ", "digsum"),
+    ] {
+        if let Some(n) = lower.strip_prefix(prefix).and_then(whole) {
+            return Some(format!("{name}({n})"));
+        }
+    }
+    None
 }
 
 /// `solve x^2 - 5x + 6`: an expression with no `=` or inequality is solved for zero.
@@ -814,6 +875,10 @@ fn natural(line: &str) -> String {
                 return format!("{rest} to {target}");
             }
         }
+    }
+    // `is 97 prime`, `prime factors of 360`, `divisors of 36`, `next prime after 100`.
+    if let Some(call) = natural_number_question(&lower) {
+        return call;
     }
     // `x^2 + y = 3 for x`: say which unknown to solve for.
     if let Some(at) = lower.rfind(" for ") {

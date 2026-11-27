@@ -128,6 +128,12 @@ pub fn all_names() -> Vec<&'static str> {
         .copied()
         .collect();
     names.extend(crate::engine::formulas::all().iter().map(|f| f.id));
+    names.extend(crate::shortcuts::names());
+    names.extend(
+        crate::engine::numtheory::NAMES
+            .iter()
+            .map(|(name, _)| *name),
+    );
     names.sort_unstable();
     names.dedup();
     names

@@ -44,7 +44,7 @@ Inside the calculator:
 | `/examples` | the topics: basics, functions, algebra, calculus, matrices, units, physics, chemistry, stats, geometry |
 | `/examples chemistry` | lines you can copy, each with a one-line explanation |
 | `/help` | every command |
-| `/ref` | what symbols, constants and functions mean and how to type them: `/ref pi`, `/ref √`, `/ref ideal_gas`, `/ref kg` |
+| `/ref` | the reference: what symbols, constants, functions and units mean and how to type them. `/ref pi`, `/ref √`, `/ref hypot`, `/ref ideal_gas`, `/ref kg`; `/ref` alone lists the pages |
 | `/formulas` | every physics, chemistry and geometry formula |
 | `/units` | every unit |
 
@@ -97,6 +97,20 @@ you to add brackets and shows both forms.
 | Series | `taylor(e^x, x, 0, 4)` or `maclaurin(cos(x), 4)`; `sum(1/k^2, k, 1, 10)`, `prod(k, k, 1, 5)` |
 
 When no antiderivative is found, a definite integral falls back to a numerical method and says so.
+
+## 4b. Typing less
+
+- **Spoken forms:** `x^2 - 5x + 6 factor`, `solve x^2-5x+6` (no `=` means `= 0`), `solve for x: 2x+1=5`,
+  `limit sin(x)/x as x->0`, `mean of 1,2,3`, `hex 255`, `is 97 prime`, `prime factors of 360`.
+- **Formulas without names:** `circle_area(3)`, `slope(0, 0, 2, 4)`, `kinetic_energy(2 kg, 3 m/s)`.
+  Values fill the variables in the order `/ref <formula>` shows (skipping the result and any with a
+  default); `name = value` still works.
+- **Helpers:** `hypot(3, 4)`, `pct(5, 20)`, `pctchange(80, 100)`, `discount(80, 25)`, `tip(48, 18)`,
+  `c_to_f(37)`, `clamp(15, 0, 10)`, `sec(60)`. `/ref helpers` lists them all.
+- **Constants:** `tau`, `phi`, `speed_of_light`, `gravity`, `planck`, `boltzmann`, `avogadro`,
+  `gas_constant`, `elementary_charge`, `earth_mass` and more, each with its units. `/ref physical` lists them.
+- **Whole numbers:** `isprime(97)`, `factors(360)`, `divisors(36)`, `nextprime(100)`, `totient(36)`, `fib(30)`, `digsum(12345)`.
+- **Tab** completes names (twice lists every match), the grey text shows the shape of a call, and Right arrow accepts it.
 
 ## 5. Units
 

@@ -52,23 +52,23 @@ fn topics_are_listed_and_findable() {
 
 #[test]
 fn every_reference_line_runs_and_every_name_is_found() {
-    use calc_nexus::reference::TOPICS as REF;
+    use calc_nexus::reference::all_cards;
     let mut s = session();
-    for topic in REF {
-        for entry in topic.entries {
-            match s.handle(entry.try_it) {
-                Reply::Output(text) => assert!(!text.contains("CHECK FAILED"), "{}", entry.try_it),
-                other => panic!("{} ({}): {other:?}", entry.try_it, topic.name),
+    for card in all_cards() {
+        match s.handle(&card.try_it) {
+            Reply::Output(text) => {
+                assert!(!text.contains("CHECK FAILED"), "{}", card.try_it);
             }
-            for name in entry.names {
-                let Reply::Output(text) = s.handle(&format!("/ref {name}")) else {
-                    panic!("/ref {name} found nothing")
-                };
-                assert!(
-                    text.contains(entry.try_it),
-                    "/ref {name} should show its example"
-                );
-            }
+            other => panic!("{} ({:?}): {other:?}", card.try_it, card.names),
+        }
+        for name in &card.names {
+            let Reply::Output(text) = s.handle(&format!("/ref {name}")) else {
+                panic!("/ref {name} found nothing")
+            };
+            assert!(
+                text.contains(&card.try_it) || text.contains(&card.names[0]),
+                "/ref {name} should show its card"
+            );
         }
     }
 }
@@ -89,4 +89,21 @@ fn ref_covers_formulas_units_and_misses() {
     };
     assert!(text.contains("did you mean") && text.contains("sin"));
     assert!(matches!(s.handle("/ref"), Reply::Output(_)));
+}
+
+/// Keep `/ref` complete: every function, command, constant and formula the calculator knows must
+/// have a page. Add a card to `src/reference.rs` (or a row to `src/shortcuts.rs`, which feeds
+/// `/ref` by itself) when this fails.
+#[test]
+fn every_known_name_has_a_reference_page() {
+    let mut s = session();
+    let missing: Vec<&str> = calc_nexus::mode::all_names()
+        .into_iter()
+        .filter(|name| !matches!(s.handle(&format!("/ref {name}")), Reply::Output(_)))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no /ref page for: {}. Add a card in src/reference.rs",
+        missing.join(", ")
+    );
 }

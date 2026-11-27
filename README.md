@@ -4,6 +4,8 @@ A lightweight, Rust-powered terminal calculator built for far more than basic
 arithmetic. Every calculation shows clear, line-by-line working and a distinct
 answer, and every result is checked by an independent method.
 
+**Lost for a symbol or name?** `/ref` explains what things mean and how to type them: `/ref pi`, `/ref √`, `/ref hypot`.
+
 **New here?** Run `calc-nexus`, type `/examples`, and copy a line. The [guide](docs/GUIDE.md)
 walks through it in ten minutes, with no syntax to learn first.
 

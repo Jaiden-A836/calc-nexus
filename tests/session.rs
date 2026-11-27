@@ -320,3 +320,41 @@ fn spoken_forms_mean_the_same_as_the_call_forms() {
         assert_eq!(a, b, "`{spoken}` should answer like `{plain}`");
     }
 }
+
+#[test]
+fn typing_savers_give_the_same_answer_as_the_long_form() {
+    let pairs = [
+        ("circle_area(3)", "circle_area(r = 3)"),
+        ("slope(0, 0, 2, 4)", "slope(x1 = 0, y1 = 0, x2 = 2, y2 = 4)"),
+        ("hypot(3, 4)", "sqrt(3^2 + 4^2)"),
+        ("pct(5, 20)", "5 / 20 * 100"),
+        ("avg(2, 4, 9)", "mean(2, 4, 9)"),
+        ("is 97 prime", "isprime(97)"),
+        ("prime factors of 360", "factors(360)"),
+        ("2 tau", "2 * (2 pi)"),
+    ];
+    let answer = |line: &str| {
+        let text = output(session().handle(line));
+        text.lines()
+            .skip_while(|l| !l.contains("Answer") && !l.contains("ANSWER"))
+            .take(2)
+            .map(|l| l.split("Check").next().unwrap_or(l).trim().to_string())
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    for (short, long) in pairs {
+        assert_eq!(answer(short), answer(long), "`{short}` vs `{long}`");
+    }
+}
+
+#[test]
+fn helpers_report_the_wrong_number_of_values() {
+    let Reply::Error(text) = session().handle("hypot(3)") else {
+        panic!("expected an error")
+    };
+    assert!(text.contains("hypot takes 2 values"));
+    let Reply::Error(text) = session().handle("circle_area(3, 4)") else {
+        panic!("expected an error")
+    };
+    assert!(text.contains("too many values"));
+}

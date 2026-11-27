@@ -18,6 +18,7 @@ pub mod functions;
 pub mod inequality;
 pub mod matrix;
 pub mod numeric;
+pub mod numtheory;
 pub mod poly;
 pub mod radix;
 pub mod rewrite;
@@ -135,6 +136,12 @@ pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
     if let Some(request) = radix::request(input) {
         return Ok(Outcome {
             solution: radix::run(&request)?,
+            assignment: None,
+        });
+    }
+    if let Some(request) = numtheory::request(input) {
+        return Ok(Outcome {
+            solution: numtheory::run(&request)?,
             assignment: None,
         });
     }

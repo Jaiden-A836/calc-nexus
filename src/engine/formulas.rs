@@ -1448,6 +1448,57 @@ fn evaluate_given(e: &Expr, env: &Env) -> Result<Value, EvalError> {
     }
 }
 
+/// Values written without names fill the formula's variables in the order `/ref <name>` shows
+/// them, skipping the first (the result) and any with a default: `circle_area(3)` is
+/// `circle_area(r = 3)`, `slope(0, 0, 2, 4)` is `slope(x1 = 0, y1 = 0, x2 = 2, y2 = 4)`.
+pub fn positional_variables(f: &Formula, args: &[Expr]) -> Vec<&'static str> {
+    let named: Vec<&str> = args
+        .iter()
+        .filter_map(|a| match a {
+            Expr::Eq(l, _) => match &**l {
+                Expr::Ident(sym) => Some(sym.as_str()),
+                _ => None,
+            },
+            Expr::Ident(sym) => Some(sym.as_str()),
+            _ => None,
+        })
+        .collect();
+    f.vars
+        .iter()
+        .skip(1)
+        .filter(|v| v.default.is_none() && !named.contains(&v.symbol))
+        .map(|v| v.symbol)
+        .collect()
+}
+
+fn positional_to_named(f: &Formula, args: &[Expr]) -> Result<Vec<Expr>, EvalError> {
+    let is_plain = |a: &Expr| {
+        matches!(a, Expr::Eq(..)) || matches!(a, Expr::Ident(sym) if f.var(sym).is_some())
+    };
+    if args.iter().all(is_plain) {
+        return Ok(args.to_vec());
+    }
+    let mut slots = positional_variables(f, args).into_iter();
+    let mut out = Vec::new();
+    for a in args {
+        if is_plain(a) {
+            out.push(a.clone());
+        } else if let Some(sym) = slots.next() {
+            out.push(Expr::Eq(
+                Box::new(Expr::Ident(sym.to_string())),
+                Box::new(a.clone()),
+            ));
+        } else {
+            return Err(EvalError::Invalid(format!(
+                "too many values for {}; it takes {}",
+                f.id,
+                positional_variables(f, &[]).join(", ")
+            )));
+        }
+    }
+    Ok(out)
+}
+
 struct Given {
     value: Value,
     shown: String,
@@ -1479,6 +1530,7 @@ pub fn formula_command_in(
     let env = Env { angle, auto: false };
     let mut givens: BTreeMap<String, Given> = BTreeMap::new();
     let mut unknown: Option<String> = None;
+    let args = &positional_to_named(f, args)?;
     for a in args {
         match a {
             Expr::Eq(l, r) => {

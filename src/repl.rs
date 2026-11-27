@@ -50,14 +50,12 @@ fn command_arguments(command: &str) -> Vec<String> {
         "/format" => &["standard", "scientific"],
         "/color" => &["auto", "on", "off"],
         "/history" => &["clear"],
-        "/ref" => &[
-            "symbols",
-            "constants",
-            "functions",
-            "shortcuts",
-            "formulas",
-            "units",
-        ],
+        "/ref" => {
+            return crate::reference::page_names()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+        }
         _ => &[],
     };
     words.iter().map(|w| (*w).to_string()).collect()
@@ -111,7 +109,12 @@ impl Completer for NexusHelper {
             .into_iter()
             .filter(|c| c.starts_with(&prefix))
             .map(|c| Pair {
-                replacement: if CALLED.contains(&c.as_str()) && !line[pos..].starts_with('(') {
+                replacement: if (CALLED.contains(&c.as_str())
+                    || crate::shortcuts::find_helper(&c).is_some()
+                    || crate::shortcuts::find_alias(&c).is_some()
+                    || crate::engine::numtheory::NAMES.iter().any(|(n, _)| *n == c))
+                    && !line[pos..].starts_with('(')
+                {
                     format!("{c}(")
                 } else {
                     c.clone()

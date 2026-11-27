@@ -118,3 +118,28 @@ Hybrid CLI: banner, then a prompt in native scrollback. No fullscreen UI.
 * **Layout** (`render`): two layouts over the same data. *Compact* rows are `= expression   note`; *Steps* blocks are `Step n` notes above expressions, then a rule, an `ANSWER` heading, and `Verification` with optional worked substitution lines (`Solution::evidence`). The renderer is told the available width (`terminal::width`, re-read for every result, so resizing works) and wraps prose only; mathematics is never broken.
 * **Theme** (`theme`): roles map to the Industrial Forge palette — Accent (burnt orange), Answer/Expression (warm light, answer bold), Muted (steel), Error (rust red), Rule (slate). Backgrounds are left to the user's terminal. Color depth falls back truecolor → 256 → 16 → none, and Unicode symbols fall back to ASCII.
 * **Help** (`Renderer::help`): an overview plus topic pages. A test runs every example the help advertises, so the help cannot drift from the implementation.
+
+## Keeping `/ref` up to date
+
+`/ref` is the built-in reference (symbols, constants, functions, formulas, units). **It must change
+whenever the calculator's vocabulary changes.** Add or change any of the following and `/ref` has
+to follow in the same commit:
+
+| You add | Where `/ref` learns about it |
+|---|---|
+| A symbol, operator or Greek letter people may type | a card in `src/reference.rs` (`TOPICS`, topic `symbols` or `greek`) |
+| A built-in function or solver command (`mode.rs` lists) | a card in `src/reference.rs` (any topic: `functions`, `more`, `algebra`, `matrices`, `stats`, `numbers`) |
+| A constant, helper function or alias | a row in `src/shortcuts.rs` (`CONSTANTS`, `HELPERS`, `ALIASES`); `/ref` builds its pages from these tables, so nothing else is needed |
+| A formula | `src/engine/formulas.rs`; `/ref <id>` is built from the formula table |
+| A unit | `src/units.rs`; `/ref <name>` is built from the unit table |
+
+Every card carries a line to copy (`try`). Tests enforce this:
+
+* `every_reference_line_runs_and_every_name_is_found` runs each card's example and looks every name up.
+* `every_known_name_has_a_reference_page` fails, naming the missing entries, when a function, command, constant or formula has no page.
+
+Typing savers live in `src/shortcuts.rs` and `src/engine/numtheory.rs`. Constants and helpers are
+written out as ordinary input before the line is worked out, so the working shows what was
+calculated and the usual verification applies; the whole-number helpers (`isprime`, `factors`,
+`divisors`, `nextprime`, `totient`, `fib`, `digsum`) are engines that verify with a second method.
+

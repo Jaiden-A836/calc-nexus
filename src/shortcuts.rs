@@ -197,42 +197,42 @@ const fn h(
 
 pub static HELPERS: &[Helper] = &[
     h(
-        "sec",
-        &[],
-        &["x"],
-        "(1 / cos(x))",
+        "secant",
+        &["sec"],
+        &["value"],
+        "(1 / cos(value))",
         "secant: 1 / cos",
-        "sec(60)",
+        "secant(60)",
     ),
     h(
-        "csc",
-        &[],
-        &["x"],
-        "(1 / sin(x))",
+        "cosecant",
+        &["csc"],
+        &["value"],
+        "(1 / sin(value))",
         "cosecant: 1 / sin",
-        "csc(30)",
+        "cosecant(30)",
     ),
     h(
-        "cot",
-        &[],
-        &["x"],
-        "(1 / tan(x))",
+        "cotangent",
+        &["cot"],
+        &["value"],
+        "(1 / tan(value))",
         "cotangent: 1 / tan",
-        "cot(45)",
+        "cotangent(45)",
     ),
     h(
         "square",
         &["sqr"],
-        &["x"],
-        "(x^2)",
+        &["value"],
+        "(value^2)",
         "the number times itself",
         "square(7)",
     ),
     h(
         "cube",
         &[],
-        &["x"],
-        "(x^3)",
+        &["value"],
+        "(value^3)",
         "the number times itself three times",
         "cube(3)",
     ),
@@ -245,84 +245,84 @@ pub static HELPERS: &[Helper] = &[
         "power(2, 10)",
     ),
     h(
-        "hypot",
-        &["hypotenuse"],
+        "hypotenuse",
+        &["hypot"],
         &["a", "b"],
         "sqrt(a^2 + b^2)",
         "the long side of a right triangle with sides a and b",
-        "hypot(3, 4)",
+        "hypotenuse(3, 4)",
     ),
     h(
-        "mid",
-        &["midpoint"],
+        "midpoint",
+        &["mid"],
         &["a", "b"],
         "((a + b) / 2)",
         "the number halfway between a and b",
-        "mid(3, 10)",
+        "midpoint(3, 10)",
     ),
     h(
-        "lerp",
-        &[],
-        &["a", "b", "t"],
-        "(a + (b - a) * t)",
+        "linear_interpolate",
+        &["lerp"],
+        &["a", "b", "fraction"],
+        "(a + (b - a) * fraction)",
         "the point a fraction t of the way from a to b",
-        "lerp(10, 20, 1/4)",
+        "linear_interpolate(10, 20, 1/4)",
     ),
     h(
         "clamp",
         &[],
-        &["x", "lo", "hi"],
-        "min(max(x, lo), hi)",
+        &["value", "low", "high"],
+        "min(max(value, low), high)",
         "x, but kept between lo and hi",
         "clamp(15, 0, 10)",
     ),
     h(
-        "triangular",
-        &[],
+        "triangular_number",
+        &["triangular"],
         &["n"],
         "(n * (n + 1) / 2)",
         "1 + 2 + ... + n",
-        "triangular(100)",
+        "triangular_number(100)",
     ),
     h(
-        "pct",
-        &["percent_of_total"],
+        "percent_of",
+        &["pct", "percent_of_total"],
         &["part", "whole"],
         "(part / whole * 100)",
         "what percent part is of whole",
-        "pct(5, 20)",
+        "percent_of(5, 20)",
     ),
     h(
-        "pctchange",
-        &[],
+        "percent_change",
+        &["pctchange"],
         &["old", "new"],
         "((new - old) / old * 100)",
         "percent change from old to new",
-        "pctchange(80, 100)",
+        "percent_change(80, 100)",
     ),
     h(
-        "increase",
-        &[],
-        &["x", "p"],
-        "(x * (1 + p / 100))",
+        "increase_by_percent",
+        &["increase"],
+        &["value", "percent"],
+        "(value * (1 + percent / 100))",
         "x raised by p percent",
-        "increase(200, 10)",
+        "increase_by_percent(200, 10)",
     ),
     h(
-        "decrease",
-        &["discount"],
-        &["x", "p"],
-        "(x * (1 - p / 100))",
+        "decrease_by_percent",
+        &["decrease", "discount"],
+        &["value", "percent"],
+        "(value * (1 - percent / 100))",
         "x lowered by p percent",
-        "discount(80, 25)",
+        "decrease_by_percent(80, 25)",
     ),
     h(
-        "tip",
-        &[],
-        &["bill", "p"],
-        "(bill * p / 100)",
+        "tip_amount",
+        &["tip"],
+        &["bill", "percent"],
+        "(bill * percent / 100)",
         "p percent of a bill",
-        "tip(48, 18)",
+        "tip_amount(48, 18)",
     ),
     h(
         "simple_interest",
@@ -333,52 +333,52 @@ pub static HELPERS: &[Helper] = &[
         "simple_interest(1000, 5, 3)",
     ),
     h(
-        "compound",
-        &[],
+        "compound_balance",
+        &["compound"],
         &["principal", "rate", "years"],
         "(principal * (1 + rate / 100)^years)",
         "balance after compounding yearly at a rate in percent",
-        "compound(1000, 5, 3)",
+        "compound_balance(1000, 5, 3)",
     ),
     h(
-        "bmi",
-        &[],
-        &["kg", "m"],
-        "(kg / m^2)",
+        "body_mass_index",
+        &["bmi"],
+        &["kilograms", "metres"],
+        "(kilograms / metres^2)",
         "body mass index from kilograms and metres",
-        "bmi(70, 1.75)",
+        "body_mass_index(70, 1.75)",
     ),
     h(
-        "c_to_f",
-        &[],
-        &["c"],
-        "(c * 9 / 5 + 32)",
+        "celsius_to_fahrenheit",
+        &["c_to_f"],
+        &["celsius"],
+        "(celsius * 9 / 5 + 32)",
         "degrees Celsius to Fahrenheit",
-        "c_to_f(37)",
+        "celsius_to_fahrenheit(37)",
     ),
     h(
-        "f_to_c",
-        &[],
-        &["f"],
-        "((f - 32) * 5 / 9)",
+        "fahrenheit_to_celsius",
+        &["f_to_c"],
+        &["fahrenheit"],
+        "((fahrenheit - 32) * 5 / 9)",
         "degrees Fahrenheit to Celsius",
-        "f_to_c(212)",
+        "fahrenheit_to_celsius(212)",
     ),
     h(
-        "c_to_k",
-        &[],
-        &["c"],
-        "(c + 273.15)",
+        "celsius_to_kelvin",
+        &["c_to_k"],
+        &["celsius"],
+        "(celsius + 273.15)",
         "degrees Celsius to kelvin",
-        "c_to_k(25)",
+        "celsius_to_kelvin(25)",
     ),
     h(
-        "k_to_c",
-        &[],
-        &["k"],
-        "(k - 273.15)",
+        "kelvin_to_celsius",
+        &["k_to_c"],
+        &["kelvin"],
+        "(kelvin - 273.15)",
         "kelvin to degrees Celsius",
-        "k_to_c(300)",
+        "kelvin_to_celsius(300)",
     ),
 ];
 
@@ -595,7 +595,47 @@ mod tests {
     #[test]
     fn wrong_argument_counts_say_what_is_needed() {
         let message = expand("hypot(3)", &nothing).unwrap_err();
-        assert!(message.contains("hypot takes 2 values: hypot(a, b)"));
+        assert!(
+            message.contains("takes 2 values: hypotenuse(a, b)"),
+            "{message}"
+        );
+    }
+
+    /// The naming rules in docs/ARCHITECTURE.md: a new programmer should know what a name does.
+    #[test]
+    fn names_follow_the_naming_rules() {
+        let snake = |n: &str| {
+            !n.is_empty()
+                && n.starts_with(|c: char| c.is_ascii_lowercase())
+                && n.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && !n.contains("__")
+                && !n.ends_with('_')
+        };
+        let short_ok = ["square", "cube", "power", "clamp", "tau", "phi", "divisors"];
+        for helper in HELPERS {
+            assert!(snake(helper.name), "{} is not snake_case", helper.name);
+            assert!(
+                helper.name.len() >= 5 || short_ok.contains(&helper.name),
+                "{} is too short to be self-explanatory; spell it out",
+                helper.name
+            );
+            for param in helper.params {
+                assert!(
+                    snake(param),
+                    "parameter {param} of {} is not snake_case",
+                    helper.name
+                );
+                assert!(
+                    param.len() > 1 || ["a", "b", "n"].contains(param),
+                    "parameter {param} of {} needs a descriptive name",
+                    helper.name
+                );
+            }
+        }
+        for constant in CONSTANTS {
+            assert!(snake(constant.name), "{} is not snake_case", constant.name);
+        }
     }
 
     #[test]

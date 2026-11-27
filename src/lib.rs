@@ -3,6 +3,7 @@
 pub mod auto;
 pub mod cli;
 pub mod command;
+pub mod complete;
 pub mod config;
 pub mod definitions;
 pub mod engine;

@@ -31,11 +31,18 @@ pub struct Request {
 
 /// Every name this module answers to, with the kind it means.
 pub const NAMES: &[(&str, Kind)] = &[
+    ("is_prime", Kind::IsPrime),
+    ("prime_factors", Kind::Factors),
+    ("divisors", Kind::Divisors),
+    ("next_prime", Kind::NextPrime),
+    ("euler_totient", Kind::Totient),
+    ("fibonacci", Kind::Fib),
+    ("digit_sum", Kind::DigitSum),
+    // Older names, still accepted.
     ("isprime", Kind::IsPrime),
     ("factors", Kind::Factors),
     ("factor", Kind::Factors),
     ("primefactors", Kind::Factors),
-    ("divisors", Kind::Divisors),
     ("nextprime", Kind::NextPrime),
     ("totient", Kind::Totient),
     ("phi_n", Kind::Totient),

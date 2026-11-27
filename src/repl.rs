@@ -88,37 +88,46 @@ impl Completer for NexusHelper {
             if pos - start < 2 {
                 return Ok((pos, Vec::new()));
             }
-            let mut names: Vec<String> = crate::mode::all_names()
+            let query = head[start..].to_lowercase();
+            let mut all =
+                crate::complete::catalog(&CALLED, &WORDS, &|n| template(n).map(str::to_string));
+            for unit in crate::units::all()
                 .into_iter()
-                .map(str::to_string)
+                .flat_map(|u| u.names.iter())
+                .filter(|n| n.chars().all(char::is_alphabetic))
+            {
+                all.push(crate::complete::Candidate {
+                    name: (*unit).to_string(),
+                    signature: (*unit).to_string(),
+                    meaning: "unit".to_string(),
+                    called: false,
+                });
+            }
+            let mut seen = std::collections::HashSet::new();
+            all.retain(|c| seen.insert(c.name.clone()));
+            let pairs = crate::complete::rank(&query, all, 30)
+                .into_iter()
+                .map(|c| {
+                    let open = c.called && !line[pos..].starts_with('(');
+                    let display = if c.meaning.is_empty() {
+                        c.signature.clone()
+                    } else {
+                        format!("{:<34} {}", c.signature, c.meaning)
+                    };
+                    Pair {
+                        replacement: if open { format!("{}(", c.name) } else { c.name },
+                        display,
+                    }
+                })
                 .collect();
-            names.extend(WORDS.iter().map(|w| (*w).to_string()));
-            names.extend(
-                crate::units::all()
-                    .into_iter()
-                    .flat_map(|u| u.names.iter())
-                    .filter(|n| n.chars().all(char::is_alphabetic))
-                    .map(|n| (*n).to_string()),
-            );
-            names.sort_unstable();
-            names.dedup();
-            (start, names)
+            return Ok((start, pairs));
         };
         let prefix = head[start..].to_lowercase();
         let pairs = candidates
             .into_iter()
             .filter(|c| c.starts_with(&prefix))
             .map(|c| Pair {
-                replacement: if (CALLED.contains(&c.as_str())
-                    || crate::shortcuts::find_helper(&c).is_some()
-                    || crate::shortcuts::find_alias(&c).is_some()
-                    || crate::engine::numtheory::NAMES.iter().any(|(n, _)| *n == c))
-                    && !line[pos..].starts_with('(')
-                {
-                    format!("{c}(")
-                } else {
-                    c.clone()
-                },
+                replacement: c.clone(),
                 display: c,
             })
             .collect();
@@ -203,6 +212,22 @@ impl Hinter for NexusHelper {
         }
         if pos != line.len() || line.starts_with('/') {
             return None;
+        }
+        // Just after `name(`: show what goes inside.
+        if let Some(call) = line.strip_suffix('(') {
+            let word = call
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            if let Some(helper) = crate::shortcuts::find_helper(&word.to_lowercase()) {
+                return Some(format!("{})", helper.params.join(", ")));
+            }
+            if crate::engine::numtheory::NAMES
+                .iter()
+                .any(|(n, _)| *n == word)
+            {
+                return Some("n)".to_string());
+            }
         }
         let word = line
             .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))

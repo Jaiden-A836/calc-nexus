@@ -352,7 +352,7 @@ fn helpers_report_the_wrong_number_of_values() {
     let Reply::Error(text) = session().handle("hypot(3)") else {
         panic!("expected an error")
     };
-    assert!(text.contains("hypot takes 2 values"));
+    assert!(text.contains("takes 2 values: hypotenuse(a, b)"));
     let Reply::Error(text) = session().handle("circle_area(3, 4)") else {
         panic!("expected an error")
     };

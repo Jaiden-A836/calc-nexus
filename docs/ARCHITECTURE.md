@@ -143,3 +143,19 @@ written out as ordinary input before the line is worked out, so the working show
 calculated and the usual verification applies; the whole-number helpers (`isprime`, `factors`,
 `divisors`, `nextprime`, `totient`, `fib`, `digsum`) are engines that verify with a second method.
 
+
+## Naming rules
+
+Names the user types are named like functions in code. Someone who has never seen the project should know what a name does from reading it.
+
+- `snake_case`: lowercase letters, digits and single underscores. No spaces, hyphens or capitals.
+- Spell it out and say what it does: `celsius_to_fahrenheit`, `percent_change`, `is_prime`. Not `c_to_f`, `pctchange`, `isprime`.
+- Conversions are `x_to_y`, yes/no questions start with `is_`, and a name that gives a number says what number (`tip_amount`, `digit_sum`).
+- Parameters are named too: `hypotenuse(a, b)`, `clamp(value, low, high)`. Only `a`, `b` and `n` may be one letter.
+- Do not reuse a formula name (`compound_interest(P=…)`) for a helper that takes positional values.
+- A short or older name stays as an alias so existing input keeps working. The long name is the one `/ref`, completion and the examples show.
+- A test in `src/shortcuts.rs` enforces the case, length and parameter rules.
+
+## Completion
+
+Tab completion ranks matches the way an editor does (`src/complete.rs`): names that start with the letters, then names whose words start with them (`ctf` finds `celsius_to_fahrenheit`), then names that contain them, then letters in order. Each match shows its call shape and meaning, choosing a function adds `(`, and typing `name(` shows its parameters dimmed. A new name added to `src/shortcuts.rs` is completed with no other change.

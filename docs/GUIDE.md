@@ -105,11 +105,11 @@ When no antiderivative is found, a definite integral falls back to a numerical m
 - **Formulas without names:** `circle_area(3)`, `slope(0, 0, 2, 4)`, `kinetic_energy(2 kg, 3 m/s)`.
   Values fill the variables in the order `/ref <formula>` shows (skipping the result and any with a
   default); `name = value` still works.
-- **Helpers:** `hypot(3, 4)`, `pct(5, 20)`, `pctchange(80, 100)`, `discount(80, 25)`, `tip(48, 18)`,
-  `c_to_f(37)`, `clamp(15, 0, 10)`, `sec(60)`. `/ref helpers` lists them all.
+- **Helpers:** `hypotenuse(3, 4)`, `percent_of(5, 20)`, `percent_change(80, 100)`, `discount(80, 25)`, `tip_amount(48, 18)`,
+  `celsius_to_fahrenheit(37)`, `clamp(15, 0, 10)`, `sec(60)`. `/ref helpers` lists them all.
 - **Constants:** `tau`, `phi`, `speed_of_light`, `gravity`, `planck`, `boltzmann`, `avogadro`,
   `gas_constant`, `elementary_charge`, `earth_mass` and more, each with its units. `/ref physical` lists them.
-- **Whole numbers:** `isprime(97)`, `factors(360)`, `divisors(36)`, `nextprime(100)`, `totient(36)`, `fib(30)`, `digsum(12345)`.
+- **Whole numbers:** `is_prime(97)`, `factors(360)`, `divisors(36)`, `next_prime(100)`, `euler_totient(36)`, `fibonacci(30)`, `digit_sum(12345)`.
 - **Tab** completes names (twice lists every match), the grey text shows the shape of a call, and Right arrow accepts it.
 
 ## 5. Units

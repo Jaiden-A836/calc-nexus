@@ -238,15 +238,73 @@ const DERIVED: [&str; 8] = ["N", "J", "W", "Pa", "V", "ohm", "C", "F"];
 /// leaked rather than freed. The number of definitions is bounded by what the user writes.
 static USER_UNITS: RwLock<Vec<&'static UnitDef>> = RwLock::new(Vec::new());
 
+/// SI prefixes accepted in front of the symbols in `PREFIXABLE`: symbol and power of ten.
+const PREFIXES: &[(&str, i32)] = &[
+    ("G", 9),
+    ("M", 6),
+    ("k", 3),
+    ("m", -3),
+    ("u", -6),
+    ("µ", -6),
+    ("μ", -6),
+    ("n", -9),
+    ("p", -12),
+    ("f", -15),
+];
+
+/// Base units that take an SI prefix (`uF`, `nC`, `pA`, `GPa`, ...).
+const PREFIXABLE: &[&str] = &[
+    "m", "g", "s", "A", "mol", "L", "N", "J", "W", "Pa", "Hz", "C", "V", "ohm", "F", "H", "T",
+    "eV", "bar",
+];
+
+static PREFIXED: RwLock<Vec<&'static UnitDef>> = RwLock::new(Vec::new());
+
+/// `prefix + base`, for example `uF` = 1e-6 F. Built once per name and kept for the program.
+fn prefixed(name: &str) -> Option<&'static UnitDef> {
+    if let Ok(cache) = PREFIXED.read()
+        && let Some(found) = cache.iter().copied().find(|d| d.names[0] == name)
+    {
+        return Some(found);
+    }
+    let (prefix, power) = PREFIXES.iter().find(|(p, _)| name.starts_with(p))?;
+    let rest = &name[prefix.len()..];
+    if !PREFIXABLE.contains(&rest) {
+        return None;
+    }
+    let base = UNITS.iter().find(|d| d.names.contains(&rest))?;
+    let scale = 10i128.checked_pow(power.unsigned_abs())?;
+    let (num, den) = if *power >= 0 {
+        (base.num.checked_mul(scale)?, base.den)
+    } else {
+        (base.num, base.den.checked_mul(scale)?)
+    };
+    let names: &'static [&'static str] =
+        Box::leak(Box::new([&*Box::leak(name.to_string().into_boxed_str())]));
+    let def: &'static UnitDef = Box::leak(Box::new(UnitDef {
+        names,
+        dim: base.dim,
+        num,
+        den,
+        offset: None,
+    }));
+    PREFIXED.write().ok()?.push(def);
+    Some(def)
+}
+
 pub fn lookup(name: &str) -> Option<&'static UnitDef> {
-    UNITS.iter().find(|d| d.names.contains(&name)).or_else(|| {
-        USER_UNITS
-            .read()
-            .ok()?
-            .iter()
-            .copied()
-            .find(|d| d.names.contains(&name))
-    })
+    UNITS
+        .iter()
+        .find(|d| d.names.contains(&name))
+        .or_else(|| {
+            USER_UNITS
+                .read()
+                .ok()?
+                .iter()
+                .copied()
+                .find(|d| d.names.contains(&name))
+        })
+        .or_else(|| prefixed(name))
 }
 
 /// Every known unit: the built-in table, then the user's definitions.
@@ -505,14 +563,21 @@ pub fn convert(value: &BigRational, from: &Unit, to: &Unit) -> Result<BigRationa
 }
 
 pub fn incompatible(action: &str, a: &Unit, b: &Unit) -> EvalError {
-    EvalError::IncompatibleUnits(format!(
+    let mut message = format!(
         "cannot {action} {} ({}) {} {} ({})",
         dim_name(&a.dim()),
         a.display(false),
         if action == "convert" { "to" } else { "and" },
         dim_name(&b.dim()),
         b.display(false)
-    ))
+    );
+    // `25 C` is 25 coulombs and `98 F` is 98 farads: point beginners at the temperature scales.
+    let named = |unit: &Unit| matches!(unit.display(false).as_str(), "C" | "F");
+    let temperature = |unit: &Unit| unit.dim() == TEMP;
+    if (named(a) && temperature(b)) || (named(b) && temperature(a)) {
+        message.push_str(". C means coulombs and F means farads; for temperatures write degC or degF, for example 25 degC to K");
+    }
+    EvalError::IncompatibleUnits(message)
 }
 
 /// Human name for a dimension, such as `force` or `length^2`.

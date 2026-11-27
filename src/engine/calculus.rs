@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use num_rational::BigRational;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::config::Angle;
 use crate::error::EvalError;
@@ -219,12 +219,8 @@ fn diff_rule(body: &Expr, var: &str) -> Result<(Expr, String), EvalError> {
         }
         Expr::Call { name, args } if args.len() == 1 => {
             let u = &args[0];
-            let one_minus_square = || {
-                Expr::group(Expr::minus(
-                    Expr::int(1),
-                    Expr::power(wrap_all(u.clone()), Expr::int(2)),
-                ))
-            };
+            let one_minus_square =
+                || Expr::minus(Expr::int(1), Expr::power(wrap_all(u.clone()), Expr::int(2)));
             let (outer, rule) = match name.as_str() {
                 "sin" => (call("cos", u), "d/dx(sin u) = cos(u) u'"),
                 "cos" => (Expr::negated(call("sin", u)), "d/dx(cos u) = -sin(u) u'"),
@@ -601,6 +597,38 @@ fn basic_antiderivative(body: &Expr, var: &str) -> Option<(Expr, String)> {
             rhs,
         } => {
             let a = strip(lhs);
+            // An exponent such as -1/2 is a number: fold it first.
+            if !matches!(strip(rhs), Expr::Num(_))
+                && no(rhs, var)
+                && let Ok(folded) = reduce_arithmetic(rhs, &RADIANS)
+                && let Answer::Value(v) = &folded.answer
+                && let Some(n) = v.as_rational()
+            {
+                return basic_antiderivative(&Expr::power(a.clone(), Expr::Num(n.clone())), var);
+            }
+            // (g^k)^n and sqrt(g)^n are one power of g.
+            if let Expr::Num(n) = strip(rhs) {
+                let merged = match a {
+                    Expr::Binary {
+                        op: BinOp::Pow,
+                        lhs: base,
+                        rhs: k,
+                    } => match strip(k) {
+                        Expr::Num(k) => Some((strip(base).clone(), k * n)),
+                        _ => None,
+                    },
+                    Expr::Call { name, args } if name == "sqrt" && args.len() == 1 => Some((
+                        strip(&args[0]).clone(),
+                        n / BigRational::from_integer(2.into()),
+                    )),
+                    _ => None,
+                };
+                if let Some((base, power)) = merged
+                    && !power.is_zero()
+                {
+                    return basic_antiderivative(&Expr::power(base, Expr::Num(power)), var);
+                }
+            }
             if let Expr::Num(n) = &**rhs
                 && let Some(alpha) = linear_inner(a, var)
             {
@@ -655,10 +683,99 @@ fn basic_antiderivative(body: &Expr, var: &str) -> Option<(Expr, String)> {
                 };
                 return Some((over_inner(body, &alpha), text.to_string()));
             }
+            // (c - x^2)^(1/2) and (c - x^2)^(-1/2) with c a perfect square.
+            if let Expr::Num(n) = &**rhs
+                && let Some(found) = circle_forms(a, n, var)
+            {
+                return Some(found);
+            }
+            // ln(x)^n: ∫ln(x)^n dx = x ln(x)^n - n ∫ln(x)^(n-1) dx.
+            if let (Expr::Num(n), Expr::Call { name, args }) = (&**rhs, a)
+                && name == "ln"
+                && args.len() == 1
+                && is_var(strip(&args[0]), var)
+                && n.is_integer()
+                && *n >= BigRational::from_integer(2.into())
+                && let Some(k) = n.to_integer().to_i64()
+            {
+                let x = Expr::var(var);
+                let lower = if k == 2 {
+                    Expr::call("ln", vec![x.clone()])
+                } else {
+                    Expr::power(Expr::call("ln", vec![x.clone()]), Expr::int(k - 1))
+                };
+                return Some((
+                    Expr::minus(
+                        Expr::times(
+                            x,
+                            Expr::power(Expr::call("ln", vec![Expr::var(var)]), Expr::int(k)),
+                        ),
+                        Expr::times(Expr::int(k), Expr::group(integral(&lower, var))),
+                    ),
+                    "Integration by parts: ∫ln(x)^n dx = x ln(x)^n - n ∫ln(x)^(n-1) dx".into(),
+                ));
+            }
+            // Higher powers of sin and cos: the reduction formula.
+            if let (Expr::Num(n), Expr::Call { name, args }) = (&**rhs, a)
+                && args.len() == 1
+                && (name == "sin" || name == "cos")
+                && n.is_integer()
+                && *n >= BigRational::from_integer(3.into())
+                && let Some(alpha) = linear_inner(strip(&args[0]), var)
+                && let Some(k) = n.to_integer().to_i64()
+            {
+                let u = strip(&args[0]).clone();
+                let other = if name == "sin" { "cos" } else { "sin" };
+                let lead = Expr::times(
+                    Expr::power(Expr::call(name, vec![u.clone()]), Expr::int(k - 1)),
+                    Expr::call(other, vec![u.clone()]),
+                );
+                let lead = Expr::over(lead, Expr::Num(BigRational::from_integer(k.into()) * alpha));
+                let rest_power = if k == 3 {
+                    Expr::call(name, vec![u])
+                } else {
+                    Expr::power(Expr::call(name, vec![u]), Expr::int(k - 2))
+                };
+                let rest = Expr::times(
+                    Expr::ratio(k - 1, k),
+                    Expr::group(integral(&rest_power, var)),
+                );
+                let result = if name == "sin" {
+                    Expr::plus(Expr::negated(lead), rest)
+                } else {
+                    Expr::plus(lead, rest)
+                };
+                return Some((
+                    result,
+                    format!(
+                        "Reduction formula for the integral of {name}(u)^n, lowering the power by 2"
+                    ),
+                ));
+            }
+            // 1/cos(u)^2 and 1/sin(u)^2 written as (1/cos(u))^2.
+            if let (
+                Expr::Num(n),
+                Expr::Binary {
+                    op: BinOp::Div,
+                    lhs: one,
+                    rhs: den,
+                },
+            ) = (&**rhs, strip(a))
+                && *n == BigRational::from_integer(2.into())
+                && matches!(strip(one), Expr::Num(v) if v.is_one())
+                && let Some(found) = reciprocal_square(strip(den), var)
+            {
+                return Some(found);
+            }
             None
         }
         Expr::Call { name, args } if args.len() == 1 => {
             let u = strip(&args[0]);
+            if name == "sqrt"
+                && let Some(found) = circle_forms(u, &BigRational::new(1.into(), 2.into()), var)
+            {
+                return Some(found);
+            }
             let alpha = linear_inner(u, var);
             let result = match (name.as_str(), &alpha) {
                 ("sin", Some(a)) => Some((
@@ -700,6 +817,57 @@ fn basic_antiderivative(body: &Expr, var: &str) -> Option<(Expr, String)> {
                         Expr::Num(a * BigRational::from_integer(3.into())),
                     ),
                     "The integral of sqrt(u) is (2/3) u^(3/2)",
+                )),
+                ("atan", Some(a)) => Some((
+                    over_inner(
+                        Expr::minus(
+                            Expr::times(wrap(u.clone()), Expr::call("atan", vec![u.clone()])),
+                            Expr::over(
+                                Expr::call(
+                                    "ln",
+                                    vec![Expr::plus(
+                                        Expr::int(1),
+                                        Expr::power(wrap_all(u.clone()), Expr::int(2)),
+                                    )],
+                                ),
+                                Expr::int(2),
+                            ),
+                        ),
+                        a,
+                    ),
+                    "Integration by parts: the integral of atan(u) is u atan(u) - ln(1 + u^2) / 2",
+                )),
+                ("asin", Some(a)) => Some((
+                    over_inner(
+                        Expr::plus(
+                            Expr::times(wrap(u.clone()), Expr::call("asin", vec![u.clone()])),
+                            Expr::call(
+                                "sqrt",
+                                vec![Expr::minus(
+                                    Expr::int(1),
+                                    Expr::power(wrap_all(u.clone()), Expr::int(2)),
+                                )],
+                            ),
+                        ),
+                        a,
+                    ),
+                    "Integration by parts: the integral of asin(u) is u asin(u) + sqrt(1 - u^2)",
+                )),
+                ("acos", Some(a)) => Some((
+                    over_inner(
+                        Expr::minus(
+                            Expr::times(wrap(u.clone()), Expr::call("acos", vec![u.clone()])),
+                            Expr::call(
+                                "sqrt",
+                                vec![Expr::minus(
+                                    Expr::int(1),
+                                    Expr::power(wrap_all(u.clone()), Expr::int(2)),
+                                )],
+                            ),
+                        ),
+                        a,
+                    ),
+                    "Integration by parts: the integral of acos(u) is u acos(u) - sqrt(1 - u^2)",
                 )),
                 ("ln", Some(a)) if is_var(u, var) => {
                     let _ = a;
@@ -768,6 +936,11 @@ fn integrate_rule(body: &Expr, var: &str) -> Result<(Expr, String), EvalError> {
                     "Constant multiple rule: take the constant outside".into(),
                 ));
             }
+            if let Some(found) =
+                exp_times_trig(lhs, rhs, var).or_else(|| exp_times_trig(rhs, lhs, var))
+            {
+                return Ok(found);
+            }
             if let Some(found) = by_parts(lhs, rhs, var).or_else(|| by_parts(rhs, lhs, var)) {
                 return Ok(found);
             }
@@ -783,20 +956,24 @@ fn integrate_rule(body: &Expr, var: &str) -> Result<(Expr, String), EvalError> {
                     "Constant multiple rule: divide by the constant".into(),
                 ));
             }
-            // 1/(x^2 + 1) = atan(x)
             if no(lhs, var)
-                && let Some(den) = Poly::from_expr(rhs)
-                && den
-                    == Poly::from_expr(&Expr::plus(
-                        Expr::power(Expr::var(var), Expr::int(2)),
-                        Expr::int(1),
-                    ))
-                    .expect("poly")
+                && let Expr::Binary {
+                    op: BinOp::Pow,
+                    lhs: base,
+                    rhs: two,
+                } = strip(rhs)
+                && matches!(strip(two), Expr::Num(v) if *v == BigRational::from_integer(2.into()))
+                && let Some((result, note)) = reciprocal_square(strip(base), var)
             {
-                return Ok((
-                    Expr::times((**lhs).clone(), Expr::call("atan", vec![Expr::var(var)])),
-                    "Standard form: the integral of 1/(1 + x^2) is atan(x)".into(),
-                ));
+                return Ok((Expr::times((**lhs).clone(), result), note));
+            }
+            if no(lhs, var)
+                && let Some(found) = quadratic_standard(lhs, rhs, var)
+            {
+                return Ok(found);
+            }
+            if let Some(found) = long_division(lhs, rhs, var) {
+                return Ok(found);
             }
             if no(lhs, var) {
                 return Ok((
@@ -809,6 +986,9 @@ fn integrate_rule(body: &Expr, var: &str) -> Result<(Expr, String), EvalError> {
             }
         }
         _ => {}
+    }
+    if let Some(found) = substitution(b, var) {
+        return Ok(found);
     }
     // Polynomials with products of sums: expand, then integrate term by term.
     if let Some(p) = Poly::from_expr(b) {
@@ -824,6 +1004,516 @@ fn integrate_rule(body: &Expr, var: &str) -> Result<(Expr, String), EvalError> {
         "no antiderivative of {} was found with the supported rules (power rule, linear substitution, exponentials, sine, cosine, tangent, ln, and integration by parts for polynomial × exp/sin/cos or x^n × ln x)",
         expr_text(b, true)
     )))
+}
+
+/// `f = k * g` for a rational constant `k`, checked at several sample points.
+fn ratio_to(f: &Expr, g: &Expr, var: &str) -> Option<BigRational> {
+    let mut k: Option<f64> = None;
+    for i in 0..6 {
+        let x = 0.37 + 0.41 * i as f64;
+        let vars = BTreeMap::from([(var.to_string(), x)]);
+        let (fv, gv) = (
+            float_eval(f, &vars, &RADIANS)?,
+            float_eval(g, &vars, &RADIANS)?,
+        );
+        if !fv.is_finite() || !gv.is_finite() || gv.abs() < 1e-9 {
+            return None;
+        }
+        let r = fv / gv;
+        match k {
+            None => k = Some(r),
+            Some(prev) if (prev - r).abs() > 1e-9 * (1.0 + prev.abs()) => return None,
+            _ => {}
+        }
+    }
+    let k = k?;
+    (1..=12).find_map(|den| {
+        let num = (k * den as f64).round();
+        ((k - num / den as f64).abs() < 1e-9 && num != 0.0)
+            .then(|| BigRational::new((num as i64).into(), (den as i64).into()))
+    })
+}
+
+fn scaled(k: &BigRational, e: Expr) -> Expr {
+    if k.is_one() {
+        e
+    } else {
+        Expr::times(Expr::Num(k.clone()), e)
+    }
+}
+
+/// u-substitution: `f(g(x)) * g'(x)` for the common outer functions.
+fn substitution(b: &Expr, var: &str) -> Option<(Expr, String)> {
+    let (factor, other) = match b {
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let candidates = [
+                (strip(lhs).clone(), strip(rhs).clone()),
+                (strip(rhs).clone(), strip(lhs).clone()),
+            ];
+            return candidates
+                .iter()
+                .find_map(|(f, o)| chain_integral(f, o, var));
+        }
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => {
+            let den = strip(rhs).clone();
+            let factor = match &den {
+                Expr::Binary {
+                    op: BinOp::Pow,
+                    lhs: g,
+                    rhs: n,
+                } if let Expr::Num(n) = strip(n) => Expr::power(strip(g).clone(), Expr::Num(-n)),
+                Expr::Call { name, args } if name == "sqrt" && args.len() == 1 => {
+                    Expr::power(strip(&args[0]).clone(), Expr::ratio(-1, 2))
+                }
+                _ => Expr::power(den, Expr::int(-1)),
+            };
+            if let Some(found) = chain_integral(
+                &strip(lhs).clone(),
+                &Expr::over(Expr::int(1), strip(rhs).clone()),
+                var,
+            ) {
+                return Some(found);
+            }
+            (factor, strip(lhs).clone())
+        }
+        _ => return None,
+    };
+    chain_integral(&factor, &other, var)
+}
+
+fn chain_integral(factor: &Expr, other: &Expr, var: &str) -> Option<(Expr, String)> {
+    let non_linear = |g: &Expr| !no(g, var) && linear_inner(g, var).is_none();
+    let du = |g: &Expr| derivative_expr(g, var).ok();
+    let note = "Substitution: let u be the inner function; the rest of the integrand is du";
+    match factor {
+        Expr::Binary {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            let g = strip(lhs);
+            let Expr::Num(n) = strip(rhs) else {
+                if matches!(g, Expr::Ident(e) if e == "e") {
+                    let inner = strip(rhs);
+                    if non_linear(inner) {
+                        let k = ratio_to(other, &du(inner)?, var)?;
+                        return Some((scaled(&k, factor.clone()), note.into()));
+                    }
+                }
+                return None;
+            };
+            if !non_linear(g) {
+                return None;
+            }
+            let k = ratio_to(other, &du(g)?, var)?;
+            if *n == -BigRational::one() {
+                let ln = Expr::call("ln", vec![Expr::call("abs", vec![g.clone()])]);
+                return Some((scaled(&k, ln), note.into()));
+            }
+            let np1 = n + BigRational::one();
+            let power = Expr::power(wrap(g.clone()), Expr::Num(np1.clone()));
+            Some((scaled(&(k / np1), power), note.into()))
+        }
+        Expr::Call { name, args } if args.len() == 1 => {
+            let g = strip(&args[0]);
+            if non_linear(g) && matches!(name.as_str(), "sin" | "cos" | "exp" | "sqrt") {
+                let k = ratio_to(other, &du(g)?, var)?;
+                let body = match name.as_str() {
+                    "sin" => Expr::negated(Expr::call("cos", vec![g.clone()])),
+                    "cos" => Expr::call("sin", vec![g.clone()]),
+                    "exp" => factor.clone(),
+                    _ => Expr::times(
+                        Expr::ratio(2, 3),
+                        Expr::power(wrap(g.clone()), Expr::ratio(3, 2)),
+                    ),
+                };
+                return Some((scaled(&k, body), note.into()));
+            }
+            // u * u' with u = sin(x), cos(x), ln(x), ...
+            if !no(g, var) {
+                let k = ratio_to(other, &du(factor)?, var)?;
+                let sq = Expr::over(Expr::power(factor.clone(), Expr::int(2)), Expr::int(2));
+                return Some((scaled(&k, sq), note.into()));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// `c*x` for a nonzero rational `c` (no constant term).
+fn pure_multiple(u: &Expr, var: &str) -> Option<BigRational> {
+    let p = Poly::from_expr(u)?;
+    (p.variables().iter().all(|v| v == var)
+        && p.degree_in(var) == 1
+        && p.coeff_in(var, 0).is_zero())
+    .then(|| p.coeff_in(var, 1).as_constant())
+    .flatten()
+    .filter(|c| !c.is_zero())
+}
+
+/// `e^(p x) * sin(q x)` and `e^(p x) * cos(q x)`: the two integrals that lead back to each other.
+fn exp_times_trig(exp: &Expr, trig: &Expr, var: &str) -> Option<(Expr, String)> {
+    let Expr::Binary {
+        op: BinOp::Pow,
+        lhs: base,
+        rhs: power,
+    } = strip(exp)
+    else {
+        return None;
+    };
+    if !matches!(strip(base), Expr::Ident(e) if e == "e") {
+        return None;
+    }
+    let p = pure_multiple(power, var)?;
+    let Expr::Call { name, args } = strip(trig) else {
+        return None;
+    };
+    if args.len() != 1 || !(name == "sin" || name == "cos") {
+        return None;
+    }
+    let q = pure_multiple(&args[0], var)?;
+    let (u, e) = (strip(&args[0]).clone(), strip(exp).clone());
+    let scaled = |k: &BigRational, f: Expr| {
+        if k.is_one() {
+            f
+        } else {
+            Expr::times(Expr::Num(k.clone()), f)
+        }
+    };
+    let sin = Expr::call("sin", vec![u.clone()]);
+    let cos = Expr::call("cos", vec![u]);
+    let inner = if name == "sin" {
+        // p sin - q cos
+        Expr::minus(scaled(&p, sin), scaled(&q, cos))
+    } else {
+        // p cos + q sin
+        Expr::plus(scaled(&p, cos), scaled(&q, sin))
+    };
+    let denominator = &p * &p + &q * &q;
+    Some((
+        Expr::over(Expr::times(e, Expr::group(inner)), Expr::Num(denominator)),
+        "Integrate by parts twice: the original integral reappears, so solve for it".into(),
+    ))
+}
+
+/// `sqrt(c - x^2)` and `1/sqrt(c - x^2)` for `c = s^2`.
+fn circle_forms(base: &Expr, n: &BigRational, var: &str) -> Option<(Expr, String)> {
+    let half = BigRational::new(1.into(), 2.into());
+    if *n != half && *n != -half.clone() {
+        return None;
+    }
+    let poly = Poly::from_expr(base)?;
+    if poly.variables().iter().any(|v| v != var)
+        || poly.degree_in(var) != 2
+        || !poly.coeff_in(var, 1).is_zero()
+        || poly.coeff_in(var, 2).as_constant()? != -BigRational::one()
+    {
+        return None;
+    }
+    let c = poly.coeff_in(var, 0).as_constant()?;
+    if !c.is_positive() {
+        return None;
+    }
+    let (rn, rd) = (c.numer().sqrt(), c.denom().sqrt());
+    if &rn * &rn != *c.numer() || &rd * &rd != *c.denom() {
+        return None;
+    }
+    let s = BigRational::new(rn, rd);
+    let x = Expr::var(var);
+    let asin = Expr::call(
+        "asin",
+        vec![if s.is_one() {
+            x.clone()
+        } else {
+            Expr::over(x.clone(), Expr::Num(s))
+        }],
+    );
+    if *n < BigRational::zero() {
+        return Some((
+            asin,
+            "Standard form: the integral of 1/sqrt(s^2 - x^2) is asin(x/s)".into(),
+        ));
+    }
+    let root = Expr::call("sqrt", vec![base.clone()]);
+    Some((
+        Expr::plus(
+            Expr::over(Expr::times(x, root), Expr::int(2)),
+            Expr::times(Expr::over(Expr::Num(c), Expr::int(2)), asin),
+        ),
+        "Trigonometric substitution x = s sin(t): the integral of sqrt(s^2 - x^2) is (x sqrt(s^2 - x^2) + s^2 asin(x/s)) / 2".into(),
+    ))
+}
+
+/// `1/cos(u)^2 = sec^2` integrates to `tan(u)`, and `1/sin(u)^2` to `-cot(u)`; `den` is `cos(u)`
+/// or `sin(u)`.
+fn reciprocal_square(den: &Expr, var: &str) -> Option<(Expr, String)> {
+    let Expr::Call { name, args } = den else {
+        return None;
+    };
+    if args.len() != 1 || !(name == "cos" || name == "sin") {
+        return None;
+    }
+    let u = strip(&args[0]).clone();
+    let alpha = linear_inner(&u, var)?;
+    let (result, note) = if name == "cos" {
+        (
+            Expr::call("tan", vec![u]),
+            "The integral of 1/cos(u)^2 is tan(u)",
+        )
+    } else {
+        (
+            Expr::negated(Expr::over(
+                Expr::call("cos", vec![u.clone()]),
+                Expr::call("sin", vec![u]),
+            )),
+            "The integral of 1/sin(u)^2 is -cos(u)/sin(u)",
+        )
+    };
+    Some((over_inner(result, &alpha), note.into()))
+}
+
+/// `p(x) / q(x)` with `deg p >= deg q`: divide first, then integrate the pieces.
+fn long_division(lhs: &Expr, rhs: &Expr, var: &str) -> Option<(Expr, String)> {
+    let (n, d) = (Poly::from_expr(lhs)?, Poly::from_expr(rhs)?);
+    let (nc, dc) = (n.coefficients(var)?, d.coefficients(var)?);
+    if dc.len() < 2 || nc.len() < dc.len() {
+        return None;
+    }
+    let (quotient, remainder) = super::poly::divide(&nc, &dc)?;
+    let q = Poly::from_coefficients(var, &quotient).to_expr(Some(var));
+    let r = Poly::from_coefficients(var, &remainder);
+    let result = if r.is_zero() {
+        integral(&q, var)
+    } else {
+        Expr::plus(
+            integral(&q, var),
+            integral(&Expr::over(r.to_expr(Some(var)), wrap(rhs.clone())), var),
+        )
+    };
+    Some((
+        result,
+        "Polynomial long division: the numerator has at least the degree of the denominator".into(),
+    ))
+}
+
+/// `c / (x^2 + bx + q)`: complete the square, then `atan` when the rest is positive and a
+/// logarithm when it is negative.
+fn quadratic_standard(lhs: &Expr, rhs: &Expr, var: &str) -> Option<(Expr, String)> {
+    let den = Poly::from_expr(rhs)?;
+    if den.variables().iter().any(|v| v != var) || den.degree_in(var) != 2 {
+        return None;
+    }
+    let lead = den.coeff_in(var, 2).as_constant()?;
+    let b = den.coeff_in(var, 1).as_constant()? / &lead;
+    let c = den.coeff_in(var, 0).as_constant()? / &lead;
+    let half = b / BigRational::from_integer(2.into());
+    let q = c - &half * &half;
+    if q.is_zero() {
+        return None;
+    }
+    let root = |r: &BigRational| {
+        let (n, d) = (r.numer().sqrt(), r.denom().sqrt());
+        (&n * &n == *r.numer() && &d * &d == *r.denom()).then(|| BigRational::new(n, d))
+    };
+    let magnitude = q.abs();
+    let s = match root(&magnitude) {
+        Some(s) => Expr::Num(s),
+        None => Expr::call("sqrt", vec![Expr::Num(magnitude)]),
+    };
+    let x = Expr::var(var);
+    let u = if half.is_zero() {
+        x
+    } else if half.is_positive() {
+        wrap(Expr::plus(x, Expr::Num(half)))
+    } else {
+        wrap(Expr::minus(x, Expr::Num(-half)))
+    };
+    let top = Expr::over(lhs.clone(), Expr::Num(lead));
+    if q.is_positive() {
+        let atan = Expr::call("atan", vec![Expr::over(u, s.clone())]);
+        return Some((
+            Expr::times(Expr::over(top, s), atan),
+            "Complete the square: the integral of 1/(u^2 + s^2) is atan(u/s) / s".into(),
+        ));
+    }
+    let ratio = Expr::over(
+        wrap(Expr::minus(u.clone(), s.clone())),
+        wrap(Expr::plus(u, s.clone())),
+    );
+    let ln = Expr::call("ln", vec![Expr::call("abs", vec![ratio])]);
+    Some((
+        Expr::times(Expr::over(top, Expr::times(Expr::int(2), s)), ln),
+        "Partial fractions: 1/(u^2 - s^2) = (1/(2s)) (1/(u - s) - 1/(u + s))".into(),
+    ))
+}
+
+// ----- Taylor polynomials ------------------------------------------------------
+
+fn rational_constant(e: &Expr, what: &str) -> Result<BigRational, EvalError> {
+    let reduced = reduce_arithmetic(e, &RADIANS)?;
+    match &reduced.answer {
+        Answer::Value(v) if v.as_rational().is_some() => Ok(v.as_rational().cloned().unwrap()),
+        _ => Err(EvalError::Invalid(format!(
+            "{what} must be a plain number, for example 0 or 1/2"
+        ))),
+    }
+}
+
+/// `taylor(f, x, a, n)`: the degree-`n` Taylor polynomial of `f` about `x = a`.
+pub fn taylor_command(
+    f: &Expr,
+    var: Option<&str>,
+    center: Option<&Expr>,
+    order: &Expr,
+    fractions: bool,
+) -> SolveResult {
+    let var = choose_var(f, var)?;
+    let a = match center {
+        Some(c) => rational_constant(c, "the centre")?,
+        None => BigRational::zero(),
+    };
+    let n = rational_constant(order, "the degree")?;
+    if !n.is_integer() || n.is_negative() || *n.numer() > 10.into() {
+        return Err(EvalError::Invalid(
+            "the degree of a Taylor polynomial must be a whole number from 0 to 10".into(),
+        ));
+    }
+    let n: u32 = n.numer().try_into().unwrap_or(0);
+    let center_expr = Expr::Num(a.clone());
+    let mut steps = Vec::new();
+    let mut current = f.clone();
+    let mut terms: Vec<(BigRational, u32)> = Vec::new();
+    let mut factorial: u64 = 1;
+    for k in 0..=n {
+        if k > 0 {
+            current = derivative_expr(&current, &var)?;
+            factorial *= u64::from(k);
+        }
+        let at = substitute_bound(&current, &var, &center_expr);
+        let reduced = reduce_arithmetic(&at, &RADIANS).map_err(|_| {
+            EvalError::Unsupported(format!(
+                "the derivative of order {k} cannot be evaluated at {var} = {}",
+                expr_text(&center_expr, true)
+            ))
+        })?;
+        let value = match &reduced.answer {
+            Answer::Value(v) => v.as_rational().cloned(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            EvalError::Unsupported(format!(
+                "the derivative of order {k} is not a plain fraction at {var} = {}; only exact rational coefficients are supported",
+                expr_text(&center_expr, true)
+            ))
+        })?;
+        steps.push(Step::note(
+            Item::Text(format!(
+                "f^({k})({}) = {}",
+                expr_text(&center_expr, true),
+                expr_text(&Expr::Num(value.clone()), true)
+            )),
+            if k == 0 {
+                "Value of the function at the centre".to_string()
+            } else {
+                format!(
+                    "Derivative of order {k} at the centre; the coefficient is this divided by {k}!"
+                )
+            },
+        ));
+        let coef = value / BigRational::from_integer(factorial.into());
+        if !coef.is_zero() {
+            terms.push((coef, k));
+        }
+    }
+    let x = Expr::var(&var);
+    let base = if a.is_zero() {
+        x
+    } else {
+        wrap(Expr::minus(x, center_expr))
+    };
+    let mut poly: Option<Expr> = None;
+    for (coef, k) in &terms {
+        let basis = match k {
+            0 => None,
+            1 => Some(base.clone()),
+            k => Some(Expr::power(base.clone(), Expr::int(i64::from(*k)))),
+        };
+        let magnitude = coef.abs();
+        let (p, q) = (magnitude.numer().clone(), magnitude.denom().clone());
+        let top = match (&basis, p.is_one()) {
+            (None, _) => Expr::Num(BigRational::from_integer(p)),
+            (Some(b), true) => b.clone(),
+            (Some(b), false) => Expr::times(Expr::Num(BigRational::from_integer(p)), b.clone()),
+        };
+        let term = if q.is_one() {
+            top
+        } else {
+            Expr::over(top, Expr::Num(BigRational::from_integer(q)))
+        };
+        poly = Some(match (poly, coef.is_negative()) {
+            (None, false) => term,
+            (None, true) => Expr::negated(term),
+            (Some(acc), false) => Expr::plus(acc, term),
+            (Some(acc), true) => Expr::minus(acc, term),
+        });
+    }
+    let poly = poly.unwrap_or_else(|| Expr::int(0));
+    // Compare with the function a short distance from the centre.
+    let h = 0.01;
+    let centre = a.to_string().parse::<f64>().ok().or_else(|| {
+        let (n, d) = (
+            a.numer().to_string().parse::<f64>().ok()?,
+            a.denom().to_string().parse::<f64>().ok()?,
+        );
+        Some(n / d)
+    });
+    let verification = match centre {
+        Some(c) => {
+            let vars = BTreeMap::from([(var.clone(), c + h)]);
+            match (
+                float_eval(f, &vars, &RADIANS),
+                float_eval(&poly, &vars, &RADIANS),
+            ) {
+                (Some(exact), Some(approx))
+                    if (exact - approx).abs()
+                        <= 10.0 * h.powi(n as i32 + 1) * (1.0 + exact.abs()) =>
+                {
+                    Verification::ApproximatelyChecked(format!(
+                        "at {var} = {}: the function is {exact:.8} and the polynomial is {approx:.8}",
+                        c + h
+                    ))
+                }
+                (Some(exact), Some(approx)) => Verification::Failed(format!(
+                    "the polynomial ({approx}) does not match the function ({exact}) near the centre"
+                )),
+                _ => Verification::Unverified(
+                    "the function could not be evaluated near the centre".into(),
+                ),
+            }
+        }
+        None => Verification::Unverified("the centre could not be evaluated".into()),
+    };
+    let title = format!(
+        "Taylor polynomial of degree {n} about {var} = {}",
+        expr_text(&Expr::Num(a), true)
+    );
+    Ok(steps_solution(
+        &title,
+        Item::Expr(f.clone()),
+        steps,
+        Answer::Items(vec![Item::Expr(poly)]),
+        verification,
+        fractions,
+    ))
 }
 
 /// Integration by parts for `p(x) * g(x)`.
@@ -967,6 +1657,11 @@ pub fn integral_command(
                 format!("Integrate with respect to {var}"),
             )
         }
+        (Ok(big_f), Some((lo, hi)))
+            if infinity_sign(lo).is_some() || infinity_sign(hi).is_some() =>
+        {
+            return improper_integral(f, &big_f, &var, (lo, hi), steps, fractions);
+        }
         (Ok(big_f), Some((lo, hi))) => {
             let input = Item::Expr(Expr::call(
                 "integral",
@@ -1062,6 +1757,152 @@ pub fn integral_command(
     let mut s = steps_solution(&title, input, steps, answer, verification, fractions);
     s.notices = notices;
     Ok(s)
+}
+
+/// `integrate(f, x, a, oo)`: the antiderivative's value is followed out to a very large bound
+/// and accepted when it settles.
+fn improper_integral(
+    f: &Expr,
+    big_f: &Expr,
+    var: &str,
+    (lo, hi): (&Expr, &Expr),
+    mut steps: Vec<Step>,
+    fractions: bool,
+) -> SolveResult {
+    steps.push(Step::note(
+        Item::Equation(Expr::call("F", vec![Expr::var(var)]), big_f.clone()),
+        "The antiderivative F(x)",
+    ));
+    steps.push(Step::note(
+        Item::Text("replace the infinite bound by a number N and let N grow without limit".into()),
+        "Improper integral: the value is the limit of F(N) as N grows",
+    ));
+    let at = |x: f64| float_eval(big_f, &BTreeMap::from([(var.to_string(), x)]), &RADIANS);
+    let end = |bound: &Expr| -> Result<f64, String> {
+        match infinity_sign(bound) {
+            Some(sign) => {
+                let values: Vec<f64> = (2..=8)
+                    .map(|k| at(f64::from(sign) * 10f64.powi(k)))
+                    .collect::<Option<Vec<f64>>>()
+                    .filter(|v| v.iter().all(|x| x.is_finite()))
+                    .ok_or_else(|| "the antiderivative cannot be evaluated far out".to_string())?;
+                let n = values.len();
+                let (last, step_last, step_before) = (
+                    values[n - 1],
+                    (values[n - 1] - values[n - 2]).abs(),
+                    (values[n - 2] - values[n - 3]).abs(),
+                );
+                if step_last <= 1e-6 * (1.0 + last.abs()) && step_last <= step_before {
+                    Ok(last)
+                } else {
+                    Err("the antiderivative keeps changing as the bound grows".to_string())
+                }
+            }
+            None => {
+                let x = float_eval(bound, &BTreeMap::new(), &RADIANS)
+                    .ok_or_else(|| "the bound is not a number".to_string())?;
+                at(x)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| "the antiderivative is not defined at the bound".to_string())
+            }
+        }
+    };
+    let title = format!(
+        "Evaluate the improper integral from {} to {}",
+        expr_text(lo, fractions),
+        expr_text(hi, fractions)
+    );
+    let input = Item::Expr(Expr::call(
+        "integral",
+        vec![f.clone(), lo.clone(), hi.clone()],
+    ));
+    let (upper, lower) = (end(hi), end(lo));
+    let (Ok(upper), Ok(lower)) = (upper, lower) else {
+        let text = "The integral diverges: it does not settle on a finite value (or the integrand is undefined somewhere on the interval)";
+        steps.push(Step::note(
+            Item::Text(text.into()),
+            "Compare F(N) for larger and larger N",
+        ));
+        return Ok(steps_solution(
+            &title,
+            input,
+            steps,
+            Answer::Items(vec![Item::Text(text.into())]),
+            Verification::ApproximatelyChecked("F was evaluated at bounds up to 10^8".into()),
+            fractions,
+        ));
+    };
+    let value = upper - lower;
+    steps.push(Step::note(
+        Item::Text(format!("F(upper) - F(lower) is about {value}")),
+        "Fundamental theorem of calculus, with the limit taken at the infinite bound",
+    ));
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * (1.0 + a.abs());
+    let exact = (1..=12i64)
+        .find_map(|q| {
+            let p = (value * q as f64).round();
+            close(value, p / q as f64).then(|| {
+                if q == 1 {
+                    format!("{p}")
+                } else {
+                    format!("{p}/{q}")
+                }
+            })
+        })
+        .or_else(|| {
+            (1..=12i64).find_map(|q| {
+                let p = (value / std::f64::consts::PI * q as f64).round();
+                (p != 0.0 && close(value, p * std::f64::consts::PI / q as f64)).then(|| {
+                    let top = if p == 1.0 {
+                        "pi".to_string()
+                    } else {
+                        format!("{p}pi")
+                    };
+                    if q == 1 { top } else { format!("{top}/{q}") }
+                })
+            })
+        });
+    let mut items = Vec::new();
+    // An exact form is more precise than the value read off a bound of 10^8.
+    let value = match &exact {
+        Some(text) => exact_value(text).unwrap_or(value),
+        None => value,
+    };
+    if let Some(text) = &exact {
+        items.push(Item::Text(format!("integral = {text}")));
+    }
+    items.push(Item::Approx {
+        label: Some("integral".into()),
+        value,
+        unit: None,
+    });
+    let mut solution = steps_solution(
+        &title,
+        input,
+        steps,
+        Answer::Items(items),
+        Verification::ApproximatelyChecked(
+            "F(N) settles to a finite value as N grows (checked up to 10^8)".into(),
+        ),
+        fractions,
+    );
+    solution.notices.push(
+        "Calculus uses radians for trigonometric functions, whatever the angle setting.".into(),
+    );
+    solution.notices.retain(|_| f.any(|e| matches!(e, Expr::Call { name, .. } if ["sin", "cos", "tan"].contains(&name.as_str()))));
+    Ok(solution)
+}
+
+/// The number behind `3/2`, `pi/2` or `2pi/3` as written by `improper_integral`.
+fn exact_value(text: &str) -> Option<f64> {
+    let (top, bottom) = text.split_once('/').unwrap_or((text, "1"));
+    let bottom: f64 = bottom.parse().ok()?;
+    let top = match top.strip_suffix("pi") {
+        Some("") => std::f64::consts::PI,
+        Some(k) => k.parse::<f64>().ok()? * std::f64::consts::PI,
+        None => top.parse().ok()?,
+    };
+    Some(top / bottom)
 }
 
 fn antiderivative_check(f: &Expr, big_f: &Expr, var: &str, angle: Angle) -> Verification {
@@ -1329,7 +2170,7 @@ pub fn limit_command(
         let last = tail.last()?.1;
         tail.iter()
             .all(|(_, y)| (y - last).abs() <= 1e-4 * (1.0 + last.abs()))
-            .then_some(last)
+            .then_some(if last.abs() < 1e-6 { 0.0 } else { last })
     };
     let diverges = |s: &[(f64, f64)]| {
         s.last().is_some_and(|(_, y)| y.abs() > 1e6)
@@ -1344,6 +2185,14 @@ pub fn limit_command(
             Answer::Value(crate::value::Value::approx(l)),
             "Both sides approach the same value",
         ),
+        (Side::Both, None, Some(r)) if left.is_empty() => (
+            Answer::Value(crate::value::Value::approx(r)),
+            "The function is only defined to the right of the point, so this is the right-hand limit",
+        ),
+        (Side::Both, Some(l), None) if right.is_empty() => (
+            Answer::Value(crate::value::Value::approx(l)),
+            "The function is only defined to the left of the point, so this is the left-hand limit",
+        ),
         (Side::Left, Some(l), _) => (
             Answer::Value(crate::value::Value::approx(l)),
             "Left-hand limit",
@@ -1353,7 +2202,20 @@ pub fn limit_command(
             "Right-hand limit",
         ),
         _ => {
+            let one_sided = match side {
+                Side::Left => Some(&left),
+                Side::Right => Some(&right),
+                Side::Both => None,
+            }
+            .filter(|s| diverges(s));
             let text = match (diverges(&left), diverges(&right)) {
+                _ if one_sided.is_some() => {
+                    if one_sided.and_then(|s| s.last()).is_some_and(|p| p.1 > 0.0) {
+                        "The limit from this side is +infinity (the function grows without bound)"
+                    } else {
+                        "The limit from this side is -infinity (the function decreases without bound)"
+                    }
+                }
                 (true, true)
                     if left.last().map(|p| p.1.signum()) == right.last().map(|p| p.1.signum()) =>
                 {

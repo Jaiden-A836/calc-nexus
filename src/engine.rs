@@ -66,6 +66,8 @@ const SYMBOLIC_COMMANDS: &[&str] = &[
     "diff",
     "integrate",
     "limit",
+    "taylor",
+    "maclaurin",
 ];
 
 fn wants_symbols(expr: &Expr) -> bool {
@@ -194,6 +196,13 @@ fn solve_real(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
         }
         expr = series;
     }
+    let pi_note = if ctx.angle == crate::config::Angle::Degrees {
+        let (rewritten, changed) = pi_as_half_turn(&expr);
+        expr = rewritten;
+        changed
+    } else {
+        false
+    };
     let fractions = prefers_fractions(input, &expr);
     let plain = |solution| {
         Ok(Outcome {
@@ -315,9 +324,44 @@ fn solve_real(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
         steps: simplified.steps,
         answer: simplified.answer,
         verification,
-        notices: Vec::new(),
+        notices: if pi_note {
+            vec!["The angle is in degrees, but pi inside sin, cos or tan was read as 180 degrees, so sin(pi/6) is sin(30).".into()]
+        } else {
+            Vec::new()
+        },
         evidence: Vec::new(),
     })
+}
+
+/// In degree mode `sin(pi/6)` would be `sin(0.52 degrees)`: nobody means that. A plain
+/// expression whose trigonometric argument holds `pi` (and no unknowns) is read with pi = 180.
+fn pi_as_half_turn(expr: &Expr) -> (Expr, bool) {
+    let is_command = match expr {
+        Expr::Eq(..) | Expr::Ineq(..) => true,
+        Expr::Call { name, .. } => {
+            SOLVER_COMMANDS.contains(&name.as_str()) || formulas::find(name).is_some()
+        }
+        _ => false,
+    };
+    if is_command {
+        return (expr.clone(), false);
+    }
+    let changed = std::cell::Cell::new(false);
+    let rewritten = expr.map_calls(&|name, args| {
+        let [arg] = args else {
+            return None;
+        };
+        let trig = matches!(name, "sin" | "cos" | "tan");
+        let only_pi = arg.names().iter().all(|n| *n == "pi");
+        (trig && only_pi && arg.any(|e| matches!(e, Expr::Ident(n) if n == "pi"))).then(|| {
+            changed.set(true);
+            Expr::Call {
+                name: name.to_string(),
+                args: vec![arg.substitute("pi", &Expr::int(180))],
+            }
+        })
+    });
+    (rewritten, changed.get())
 }
 
 /// Exact non-integers read best as fractions unless the user typed decimals or percentages.

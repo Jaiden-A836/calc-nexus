@@ -133,6 +133,23 @@ pub fn run(
                 ),
             }
         }
+        "taylor" | "maclaurin" => {
+            arity(name, args, 2, 4)?;
+            let (var, center, order) = match args.len() {
+                2 => (None, None, &args[1]),
+                3 => (
+                    Some(variable_name(&args[1], "the variable")?),
+                    None,
+                    &args[2],
+                ),
+                _ => (
+                    Some(variable_name(&args[1], "the variable")?),
+                    Some(&args[2]),
+                    &args[3],
+                ),
+            };
+            super::calculus::taylor_command(&args[0], var.as_deref(), center, order, fractions)
+        }
         "limit" => {
             arity(name, args, 2, 4)?;
             let (var, point, side_arg) = match args.len() {

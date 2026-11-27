@@ -318,9 +318,25 @@ pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings)
     let others_present = diff
         .as_ref()
         .is_some_and(|p| p.variables().iter().any(|v| *v != var));
-    if others_present {
+    // Other letters besides the unknown (pi and e are constants, not letters).
+    let free_others = lhs
+        .variables()
+        .into_iter()
+        .chain(rhs.variables())
+        .any(|n| n != var && n != "pi" && n != "e");
+    if others_present || (diff.is_none() && free_others) {
+        // `pi` is a constant, but the polynomial code needs a letter for it.
+        let literal = diff.clone().or_else(|| {
+            let rename = |e: &Expr| Expr::group(e.substitute("pi", &Expr::var("pi_")));
+            Poly::from_expr(&Expr::minus(rename(&l), rename(&r)))
+        });
+        if let Some(p) = &literal
+            && let Some(solution) = solve_literal(steps.clone(), lhs, rhs, p, &var, st)
+        {
+            return Ok(solution);
+        }
         return Err(EvalError::Unsupported(format!(
-            "the equation contains other unknowns besides {var}; this version solves equations with a single unknown"
+            "the equation contains other unknowns besides {var}, and it is not a polynomial in {var} of degree 1 or 2; this version can only rearrange those for a variable"
         )));
     }
 
@@ -1060,6 +1076,177 @@ pub(super) fn solve_polynomial(
     Ok((roots, notices))
 }
 
+/// A formula with several letters, rearranged for one of them: `v = u + a*t` for `t` gives
+/// `t = (v - u) / a`. Works when the equation is a polynomial of degree 1 or 2 in the unknown.
+fn solve_literal(
+    mut steps: Vec<Step>,
+    lhs: &Expr,
+    rhs: &Expr,
+    diff: &Poly,
+    var: &str,
+    st: &Settings,
+) -> Option<crate::solution::Solution> {
+    let degree = diff.degree_in(var);
+    if !(1..=2).contains(&degree) {
+        return None;
+    }
+    let coefficient = |k: u32| diff.coeff_in(var, k);
+    let sum_wrapped = |e: Expr| {
+        if matches!(
+            e,
+            Expr::Binary {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            } | Expr::Neg(_)
+        ) {
+            Expr::group(e)
+        } else {
+            e
+        }
+    };
+    let quotient = |top: &Poly, bottom: &Poly, sqrt: Option<(bool, &Expr)>| {
+        // Lead with a positive denominator: (u - v) / (-a) reads better as (v - u) / a.
+        let flip = bottom
+            .ordered_terms(None)
+            .first()
+            .is_some_and(|(_, c)| c.is_negative());
+        let (top, bottom) = if flip {
+            (top.neg(), bottom.neg())
+        } else {
+            (top.clone(), bottom.clone())
+        };
+        let top = match sqrt {
+            None => top.to_expr(None),
+            Some((plus, root)) if top.is_zero() => {
+                if plus {
+                    root.clone()
+                } else {
+                    Expr::negated(root.clone())
+                }
+            }
+            Some((plus, root)) => {
+                if plus {
+                    Expr::plus(top.to_expr(None), root.clone())
+                } else {
+                    Expr::minus(top.to_expr(None), root.clone())
+                }
+            }
+        };
+        let bottom = &bottom;
+        let denominator = bottom.to_expr(None);
+        if bottom
+            .as_constant()
+            .is_some_and(|c| c == BigRational::one())
+        {
+            top
+        } else if matches!(denominator, Expr::Binary { .. } | Expr::Neg(_)) {
+            Expr::over(sum_wrapped(top), Expr::group(denominator))
+        } else {
+            Expr::over(sum_wrapped(top), denominator)
+        }
+    };
+    steps.push(Step::note(
+        Item::Equation(diff.to_expr(Some(var)), Expr::int(0)),
+        format!("Move everything to one side; the other letters are treated as known numbers, and {var} is the unknown"),
+    ));
+    let solutions: Vec<Expr> = if degree == 1 {
+        let (a, b) = (coefficient(1), coefficient(0));
+        steps.push(Step::note(
+            Item::Equation(
+                Expr::times(sum_wrapped(a.to_expr(None)), Expr::var(var)),
+                b.neg().to_expr(None),
+            ),
+            format!(
+                "Collect the terms with {var}: ({}) * {var} + ({}) = 0",
+                expr_text(&a.to_expr(None), true),
+                expr_text(&b.to_expr(None), true)
+            ),
+        ));
+        vec![quotient(&b.neg(), &a, None)]
+    } else {
+        let (a, b, c) = (coefficient(2), coefficient(1), coefficient(0));
+        let four = BigRational::from_integer(4.into());
+        let discriminant = b.mul(&b).sub(&a.mul(&c).scale(&four));
+        steps.push(Step::note(
+            Item::Equation(Expr::var("discriminant"), discriminant.to_expr(None)),
+            "Quadratic formula: the discriminant is b^2 - 4ac",
+        ));
+        let root = Expr::call("sqrt", vec![discriminant.to_expr(None)]);
+        let two_a = a.scale(&BigRational::from_integer(2.into()));
+        [true, false]
+            .iter()
+            .map(|plus| quotient(&b.neg(), &two_a, Some((*plus, &root))))
+            .collect()
+    };
+    let solutions: Vec<Expr> = solutions
+        .iter()
+        .map(|e| e.substitute("pi_", &Expr::var("pi")))
+        .collect();
+    // Check by substituting sample numbers for every other letter.
+    let others: Vec<String> = diff
+        .variables()
+        .into_iter()
+        .filter(|v| v != var && v != "pi_")
+        .collect();
+    let env = Env {
+        angle: st.angle,
+        auto: false,
+    };
+    let mut agreed = 0;
+    let mut failed = None;
+    for round in 0..3 {
+        let mut values: BTreeMap<String, f64> = others
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.clone(), 1.3 + 0.9 * i as f64 + 0.4 * f64::from(round)))
+            .collect();
+        for solution in &solutions {
+            let Some(x) = float_eval(solution, &values, &env).filter(|x| x.is_finite()) else {
+                continue;
+            };
+            values.insert(var.to_string(), x);
+            if let (Some(a), Some(b)) = (
+                float_eval(lhs, &values, &env),
+                float_eval(rhs, &values, &env),
+            ) {
+                if (a - b).abs() <= 1e-7 * (1.0 + a.abs().max(b.abs())) {
+                    agreed += 1;
+                } else {
+                    failed = Some((a, b));
+                }
+            }
+            values.remove(var);
+        }
+    }
+    let verification = match (failed, agreed) {
+        (Some((a, b)), _) => Verification::Failed(format!(
+            "substituting sample numbers gives {a} on the left and {b} on the right"
+        )),
+        (None, 0) => {
+            Verification::Unverified("no sample numbers gave a real solution to check".into())
+        }
+        (None, n) => Verification::ApproximatelyChecked(format!(
+            "substituting sample numbers for the other letters makes both sides equal ({n} checks)"
+        )),
+    };
+    let items = solutions
+        .into_iter()
+        .map(|e| Item::Equation(var_expr(var), e))
+        .collect();
+    let mut solution = steps_solution(
+        &format!("Solve for {var}"),
+        Item::Equation(lhs.clone(), rhs.clone()),
+        steps,
+        Answer::Items(items),
+        verification,
+        st.fractions,
+    );
+    solution.notices.push(format!(
+        "{var} was found in terms of the other letters; the answer assumes any denominator is not zero."
+    ));
+    Some(solution)
+}
+
 fn solve_numerically(
     steps: &mut Vec<Step>,
     l: &Expr,
@@ -1110,7 +1297,21 @@ fn solve_numerically(
         )),
         "Bracket the roots",
     ));
-    let found = find_roots(&f, -range, range, SCAN_SAMPLES);
+    let mut found = find_roots(&f, -range, range, SCAN_SAMPLES);
+    let mut range = range;
+    // Nothing nearby: roots such as `log(x) = 2` (x = 100) lie farther out.
+    if found.is_empty() && !uses_trig {
+        let wide = 1.0e6;
+        let farther = find_roots(&f, -wide, wide, SCAN_SAMPLES * 10);
+        if !farther.is_empty() {
+            found = farther;
+            range = wide;
+            steps.push(Step::note(
+                Item::Text(format!("No roots between -{SCAN_RANGE} and {SCAN_RANGE}; widen the scan to -{wide} to {wide}.")),
+                "Widen the search",
+            ));
+        }
+    }
     for (i, root) in found.iter().take(SHOWN_NUMERIC_ROOTS).enumerate() {
         steps.push(Step::note(
             Item::Text(root.log.join("\n")),

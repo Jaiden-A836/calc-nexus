@@ -82,6 +82,8 @@ pub const SOLVER_COMMANDS: &[&str] = &[
     "diff",
     "integrate",
     "limit",
+    "taylor",
+    "maclaurin",
     "det",
     "inv",
     "transpose",

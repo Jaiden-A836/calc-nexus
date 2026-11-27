@@ -286,6 +286,42 @@ impl Expr {
         }
     }
 
+    /// Rewrites function calls bottom-up: `f` may return a replacement for a call.
+    pub fn map_calls(&self, f: &dyn Fn(&str, &[Expr]) -> Option<Expr>) -> Expr {
+        let s = |e: &Expr| Box::new(e.map_calls(f));
+        match self {
+            Expr::Num(_) | Expr::Approx(_) | Expr::Qty(..) | Expr::Ident(_) => self.clone(),
+            Expr::Call { name, args } => {
+                let args: Vec<Expr> = args.iter().map(|a| a.map_calls(f)).collect();
+                f(name, &args).unwrap_or(Expr::Call {
+                    name: name.clone(),
+                    args,
+                })
+            }
+            Expr::Vector(args) => Expr::Vector(args.iter().map(|a| a.map_calls(f)).collect()),
+            Expr::Matrix(rows) => Expr::Matrix(
+                rows.iter()
+                    .map(|r| r.iter().map(|a| a.map_calls(f)).collect())
+                    .collect(),
+            ),
+            Expr::Neg(e) => Expr::Neg(s(e)),
+            Expr::Percent(e) => Expr::Percent(s(e)),
+            Expr::Factorial(e) => Expr::Factorial(s(e)),
+            Expr::Group(e) => Expr::Group(s(e)),
+            Expr::Convert(e, u) => Expr::Convert(s(e), u.clone()),
+            Expr::Deriv(e, v) => Expr::Deriv(s(e), v.clone()),
+            Expr::Integral(e, v) => Expr::Integral(s(e), v.clone()),
+            Expr::Binary { op, lhs, rhs } => Expr::Binary {
+                op: *op,
+                lhs: s(lhs),
+                rhs: s(rhs),
+            },
+            Expr::Ratio(a, b) => Expr::Ratio(s(a), s(b)),
+            Expr::Eq(a, b) => Expr::Eq(s(a), s(b)),
+            Expr::Ineq(a, rel, b) => Expr::Ineq(s(a), *rel, s(b)),
+        }
+    }
+
     /// Removes all `Group` nodes (used for structural comparison).
     pub fn strip_groups(&self) -> Expr {
         match self {

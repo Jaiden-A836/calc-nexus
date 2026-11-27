@@ -414,6 +414,27 @@ fn reduce_call(name: &str, args: &[Expr], env: &Env) -> Result<Reduce, EvalError
             }
         }
     }
+    // Inverse trigonometry in radians: asin(1) = pi/2, atan(1) = pi/4 and so on.
+    if let ([arg], Angle::Radians) = (args, env.angle)
+        && let Expr::Num(v) = strip_group(arg)
+    {
+        let (zero, one) = (v.is_zero(), v.is_one());
+        let pi = || Expr::var("pi");
+        let found = match name {
+            "asin" | "atan" if zero => Some(Expr::int(0)),
+            "acos" if one => Some(Expr::int(0)),
+            "asin" if one => Some(Expr::over(pi(), Expr::int(2))),
+            "acos" if zero => Some(Expr::over(pi(), Expr::int(2))),
+            "atan" if one => Some(Expr::over(pi(), Expr::int(4))),
+            _ => None,
+        };
+        if let Some(result) = found {
+            return Ok(done(
+                result,
+                Op::Note(format!("{name}({v}) is a standard angle in radians")),
+            ));
+        }
+    }
     if stuck {
         // |e| and |pi| are themselves: both are positive.
         if let ([arg], "abs") = (args, name)

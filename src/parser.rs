@@ -398,6 +398,16 @@ impl Parser {
         };
         match spanned.token {
             Token::Number(n) => {
+                // `30 deg` is 30 degrees, written as 30 * pi / 180 (read back as 30 in degree mode).
+                if matches!(self.peek_token(), Some(Token::Ident(w)) if matches!(w.to_lowercase().as_str(), "deg" | "degree" | "degrees"))
+                    && !matches!(self.peek_at(1), Some(Token::LParen))
+                {
+                    self.bump();
+                    return Ok(Expr::group(Expr::over(
+                        Expr::times(Expr::Num(n), Expr::var("pi")),
+                        Expr::int(180),
+                    )));
+                }
                 if self.options.units && self.at_unit() {
                     let unit = self.unit_expr()?;
                     return Ok(Expr::Qty(Scalar::Exact(n), unit));
@@ -424,9 +434,20 @@ impl Parser {
     }
 
     fn name(&mut self, raw: String) -> Result<Expr, ParseError> {
-        let lower = raw.to_lowercase();
         let called = matches!(self.peek_token(), Some(Token::LParen));
-        let known_fn = is_function_name(&lower);
+        let aliased = if called {
+            long_name(&raw.to_lowercase())
+        } else {
+            None
+        };
+        let raw = aliased.map_or(raw, str::to_string);
+        let lower = raw.to_lowercase();
+        let reciprocal = called
+            && matches!(
+                lower.as_str(),
+                "sec" | "csc" | "cot" | "hypot" | "degrees" | "radians" | "factorial"
+            );
+        let known_fn = is_function_name(&lower) || reciprocal;
         // `x(y + 1)` is multiplication unless `x` names a function (or shorthand is off).
         if called && (known_fn || !self.options.shorthand) {
             let open = self.offset();
@@ -444,6 +465,34 @@ impl Parser {
                 return Ok(Expr::Convert(Box::new(value), unit));
             }
             let args = self.arguments(open)?;
+            if reciprocal && name == "hypot" && args.len() == 2 {
+                let square = |e: &Expr| Expr::power(Expr::group(e.clone()), Expr::int(2));
+                return Ok(Expr::call(
+                    "sqrt",
+                    vec![Expr::plus(square(&args[0]), square(&args[1]))],
+                ));
+            }
+            if reciprocal && args.len() == 1 {
+                let arg = args[0].clone();
+                return Ok(match name.as_str() {
+                    // sec = 1/cos, csc = 1/sin, cot = cos/sin.
+                    "sec" => Expr::group(Expr::over(Expr::int(1), Expr::call("cos", args))),
+                    "csc" => Expr::group(Expr::over(Expr::int(1), Expr::call("sin", args))),
+                    "cot" => Expr::group(Expr::over(
+                        Expr::call("cos", args.clone()),
+                        Expr::call("sin", args),
+                    )),
+                    "degrees" => Expr::group(Expr::over(
+                        Expr::times(Expr::group(arg), Expr::int(180)),
+                        Expr::var("pi"),
+                    )),
+                    "radians" => Expr::group(Expr::over(
+                        Expr::times(Expr::group(arg), Expr::var("pi")),
+                        Expr::int(180),
+                    )),
+                    _ => Expr::Factorial(Box::new(Expr::group(arg))),
+                });
+            }
             return Ok(Expr::Call { name, args });
         }
         // `sinn(30)`, `newtn2(...)`: a misspelled function is an error, not a product.
@@ -580,6 +629,10 @@ impl Parser {
 
     fn at_unit(&self) -> bool {
         match (self.peek_token(), self.peek_at(1)) {
+            // `3 in` is three inches; `3 ft in m` is a conversion.
+            (Some(Token::Ident(n)), next) if n == "in" => {
+                !matches!(next, Some(Token::Ident(m)) if m != "to")
+            }
             (Some(Token::Ident(n)), next) => {
                 !is_keyword(n) && units::lookup(n).is_some() && !matches!(next, Some(Token::LParen))
             }
@@ -590,7 +643,9 @@ impl Parser {
     fn unit_expr(&mut self) -> Result<Unit, ParseError> {
         let mut unit = self.unit_factor()?;
         while matches!(self.peek_token(), Some(Token::Star | Token::Slash))
-            && matches!(self.peek_at(1), Some(Token::Ident(n)) if units::lookup(n).is_some())
+            && (matches!(self.peek_at(1), Some(Token::Ident(n)) if units::lookup(n).is_some())
+                || (matches!(self.peek_at(1), Some(Token::LParen))
+                    && matches!(self.peek_at(2), Some(Token::Ident(n)) if units::lookup(n).is_some())))
         {
             let divide = matches!(self.bump().map(|s| s.token), Some(Token::Slash));
             let next = self.unit_factor()?;
@@ -605,16 +660,28 @@ impl Parser {
 
     fn unit_factor(&mut self) -> Result<Unit, ParseError> {
         let offset = self.offset();
-        let Some(Spanned {
-            token: Token::Ident(name),
-            ..
-        }) = self.bump()
-        else {
-            return Err(ParseError::new("expected a unit", offset));
+        let mut unit = if matches!(self.peek_token(), Some(Token::LParen)) {
+            self.bump();
+            let inner = self.unit_expr()?;
+            self.expect(&Token::RParen, offset, "missing `)` for this `(`")?;
+            inner
+        } else {
+            let Some(Spanned {
+                token: Token::Ident(name),
+                ..
+            }) = self.bump()
+            else {
+                return Err(ParseError::new("expected a unit", offset));
+            };
+            let name = if name == "in" {
+                "inch".to_string()
+            } else {
+                name
+            };
+            let def = units::lookup(&name)
+                .ok_or_else(|| ParseError::new(format!("unknown unit `{name}`"), offset))?;
+            Unit::of(def)
         };
-        let def = units::lookup(&name)
-            .ok_or_else(|| ParseError::new(format!("unknown unit `{name}`"), offset))?;
-        let mut unit = Unit::of(def);
         if matches!(self.peek_token(), Some(Token::Caret)) {
             self.bump();
             let negative = matches!(self.peek_token(), Some(Token::Minus));
@@ -633,6 +700,23 @@ impl Parser {
         }
         Ok(unit)
     }
+}
+
+/// Spelled-out names beginners type, mapped to the short command names.
+fn long_name(lower: &str) -> Option<&'static str> {
+    Some(match lower {
+        "inverse" => "inv",
+        "determinant" => "det",
+        "derivative" | "differentiate" => "diff",
+        "integral" => "integrate",
+        "eigenvals" => "eigenvalues",
+        "eigenvecs" => "eigenvectors",
+        "magnitude" | "length" => "mag",
+        "perm" | "permutations" => "npr",
+        "choose" | "combinations" => "ncr",
+        "nroot" => "root",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

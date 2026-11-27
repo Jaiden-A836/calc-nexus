@@ -1728,7 +1728,8 @@ pub fn format_float(f: f64, precision: u32, notation: Notation) -> String {
         .min((FLOAT_DIGITS - 1 - magnitude).max(0))
         .max(0) as usize;
     let rounds_to_zero = f.abs() < 0.5 * 10f64.powi(-(decimals as i32));
-    if notation == Notation::Standard && magnitude < FLOAT_DIGITS && !rounds_to_zero {
+    if notation == Notation::Standard && (-4..FLOAT_DIGITS).contains(&magnitude) && !rounds_to_zero
+    {
         let text = format!("{f:.decimals$}");
         return if text.contains('.') {
             text.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -1779,10 +1780,11 @@ fn scientific_form(r: &BigRational) -> Option<String> {
             }
         }
         let digits = (&scaled / &denom).to_string();
-        if k < 7 || digits.len() > 15 {
+        let exponent = digits.len() as i64 - 1 - k as i64;
+        // Only very small values read better in scientific form: 1.9990234375 stays as it is.
+        if k < 7 || digits.len() > 15 || exponent >= -4 {
             return None;
         }
-        let exponent = digits.len() as i64 - 1 - k as i64;
         (digits, exponent)
     };
     let trimmed = digits.trim_end_matches('0');

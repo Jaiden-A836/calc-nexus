@@ -60,6 +60,12 @@ You do not need special syntax.
 - **Inequalities:** `2x + 3 < 7`.
 - **Calculus:** `diff(x^3, x)`, `d/dx sin(x)`, `derivative of x^3`, `integrate(x^2, x)`,
   `integral of x^2 dx`, `limit(sin(x)/x, x, 0)`.
+- **Angles:** the default angle is degrees, so `sin(30)` is `1/2`. A `pi` inside `sin`, `cos` or
+  `tan` means 180 degrees, so `sin(pi/6)` is also `1/2` (the answer says so). `30 deg` is 30
+  degrees. Calculus always uses radians.
+- **Other trigonometry:** `sec`, `csc`, `cot`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`.
+- **Rearrange a formula:** `solve v = u + a*t for t` gives `t = (-u + v) / a`. This works for
+  equations of degree 1 or 2 in that letter, including `solve a x^2 + b x + c = 0 for x`.
 - **Words in front are fine:** `solve x + 1 = 3`, `what is 2+2?`, `factor x^2 - 9`.
 - **The previous answer:** `ans`. For example `ans * 2`.
 - **Hex and binary:** `0xFF`, `0b101`, `0o17`.
@@ -69,10 +75,25 @@ You do not need special syntax.
 `6/2(1+2)` can mean `(6/2)(1+2) = 9` or `6/(2(1+2)) = 1`. Calc-Nexus does not guess. It asks
 you to add brackets and shows both forms.
 
+### Calculus in more detail
+
+| Type | Examples |
+|---|---|
+| Derivatives | `diff(x^3 sin(x), x)`, `diff(e^(2x) cos(x), x)`, `diff(x^3, x, 2)` (second derivative) |
+| Integrals | `integrate(x e^x, x)`, `integrate(sin(x) cos(x), x)`, `integrate(1/(x^2+2x+5), x)`, `integrate(x^3/(x^2+1), x)`, `integrate(sin(x)^3, x)` |
+| Definite | `integrate(x^2, x, 0, 3)` gives `9`; `integrate(sin(x)^3, x, 0, pi)` gives `4/3` |
+| Improper | `integrate(e^(-x), x, 0, oo)` gives `1`; `integrate(1/x, x, 1, oo)` says it diverges |
+| Limits | `limit(sin(x)/x, x, 0)`, `limit(1/x, x, 0, right)`, `limit((x^2+3x)/(2x^2-1), x, oo)` |
+| Series | `taylor(e^x, x, 0, 4)` or `maclaurin(cos(x), 4)`; `sum(1/k^2, k, 1, 10)`, `prod(k, k, 1, 5)` |
+
+When no antiderivative is found, a definite integral falls back to a numerical method and says so.
+
 ## 5. Units
 
 Put the unit after the number: `60 mph to m/s`, `5 km + 300 m`, `10 N / 5 kg`. Units are
-checked, so `5 kg + 3 m` is an error that says why. `/units` lists them. Add your own with
+checked, so `5 kg + 3 m` is an error that says why. SI prefixes work on common units (`100 uF`,
+`5 nC`, `3 GPa`), `in` means inches after a number (`5 ft + 3 in`), and a unit with a divisor can
+use brackets (`4186 J/(kg*K)`). Temperatures use `degC` and `degF`: `25 degC to K`. `/units` lists them. Add your own with
 `/unit furlong = 201.168 m`.
 
 ## 6. Physics and chemistry formulas
@@ -97,13 +118,14 @@ Available now:
 | Area | Formulas |
 |---|---|
 | Motion | `velocity`, `displacement`, `velocity_squared`, `speed`, `freefall_velocity`, `freefall_height`, `pendulum` |
-| Forces | `newton2`, `weight`, `friction`, `hooke`, `centripetal`, `gravitation` |
+| Forces | `newton2`, `weight`, `friction`, `hooke`, `centripetal`, `gravitation`, `escape_velocity`, `pressure`, `buoyancy`, `torque` |
 | Energy | `work`, `kinetic_energy`, `potential_energy`, `power`, `power_force`, `mass_energy`, `specific_heat` |
 | Momentum | `momentum`, `impulse` |
-| Electricity | `ohm`, `electric_power`, `charge`, `resistors_series`, `resistors_parallel`, `coulomb` |
-| Waves and light | `wave_speed`, `photon_energy`, `thin_lens` |
-| Chemistry | `ideal_gas`, `boyle`, `combined_gas`, `molarity`, `amount`, `dilution`, `density` |
-| Geometry | `circle_area`, `circumference`, `rectangle_area`, `rectangle_perimeter`, `triangle_area`, `heron`, `pythagoras`, `trapezoid_area`, `sphere_volume`, `sphere_area`, `cylinder_volume`, `cone_volume`, `box_volume` |
+| Electricity | `ohm`, `electric_power`, `charge`, `resistors_series`, `resistors_parallel`, `coulomb`, `capacitor_energy`, `capacitance` |
+| Waves and light | `wave_speed`, `photon_energy`, `photon_wavelength`, `thin_lens`, `de_broglie` |
+| Chemistry | `ideal_gas`, `boyle`, `charles`, `gay_lussac`, `combined_gas`, `molarity`, `amount`, `dilution`, `density`, `latent_heat` |
+| Geometry | `circle_area`, `circumference`, `rectangle_area`, `rectangle_perimeter`, `triangle_area`, `heron`, `pythagoras`, `trapezoid_area`, `sphere_volume`, `sphere_area`, `cylinder_volume`, `cylinder_area`, `cone_volume`, `box_volume`, `distance`, `slope`, `arc_length`, `sector_area` |
+| Algebra | `compound_interest`, `arithmetic_sum` |
 
 pH is a one-liner: `-log10(0.001)` is `3`.
 

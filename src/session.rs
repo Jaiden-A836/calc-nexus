@@ -500,7 +500,9 @@ fn strip_lead_in(line: &str) -> &str {
     for lead in LEADS {
         if lower.starts_with(lead) {
             let rest = line[lead.len()..].trim_start();
-            if !rest.is_empty() && !rest.starts_with('(') {
+            if !rest.is_empty()
+                && !(rest.starts_with('(') && is_one_call(rest.trim_end_matches('?').trim_end()))
+            {
                 return rest.trim_end_matches('?').trim_end();
             }
         }
@@ -689,6 +691,17 @@ fn natural(line: &str) -> String {
         let prefix = format!("{name} ");
         if lower.starts_with(&prefix) && !is_one_call(after(&prefix)) {
             return format!("{name}({})", after(&prefix));
+        }
+    }
+    // `x^2 + y = 3 for x`: say which unknown to solve for.
+    if let Some(at) = lower.rfind(" for ") {
+        let (equation, var) = (line[..at].trim(), line[at + 5..].trim());
+        let is_name = !var.is_empty() && var.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if is_name
+            && (equation.contains('=') || equation.contains('<') || equation.contains('>'))
+            && !equation.contains(';')
+        {
+            return format!("solve({equation}, {var})");
         }
     }
     line.to_string()

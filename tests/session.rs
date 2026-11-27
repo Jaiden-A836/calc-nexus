@@ -293,3 +293,30 @@ fn number_forms() {
     };
     assert!(text.contains("1_000"));
 }
+
+#[test]
+fn spoken_forms_mean_the_same_as_the_call_forms() {
+    let pairs = [
+        ("x^2 - 5x + 6 factor", "factor(x^2 - 5x + 6)"),
+        ("solve for x: 2x+1=5", "solve(2x+1=5, x)"),
+        ("limit sin(x)/x as x->0", "limit(sin(x)/x, x, 0)"),
+        ("lim x->0 sin(x)/x", "limit(sin(x)/x, x, 0)"),
+        ("mean of 1,2,3", "mean(1, 2, 3)"),
+        ("stdev 2 4 4 5 9", "stdev(2, 4, 4, 5, 9)"),
+        ("hex 255", "255 to hex"),
+        ("binary 10", "10 to binary"),
+        ("solve x^2-5x+6", "x^2-5x+6 = 0"),
+    ];
+    for (spoken, plain) in pairs {
+        let answer = |line: &str| {
+            let text = output(session().handle(line));
+            text.lines()
+                .skip_while(|l| !l.contains("Answer") && !l.contains("ANSWER"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let (a, b) = (answer(spoken), answer(plain));
+        assert!(!a.is_empty(), "no answer for `{spoken}`");
+        assert_eq!(a, b, "`{spoken}` should answer like `{plain}`");
+    }
+}

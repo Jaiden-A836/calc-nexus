@@ -178,7 +178,8 @@ impl Session {
         if line.eq_ignore_ascii_case("let") {
             return self.define("");
         }
-        let rewritten = natural(strip_lead_in(line));
+        let bare = bare_solve(line);
+        let rewritten = natural(bare.as_deref().unwrap_or_else(|| strip_lead_in(line)));
         let line = rewritten.as_str();
         let with_names;
         let line = if self.lets.is_empty() {
@@ -626,6 +627,58 @@ fn is_one_call(text: &str) -> bool {
     false
 }
 
+/// `solve x^2 - 5x + 6`: an expression with no `=` or inequality is solved for zero.
+fn bare_solve(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let rest = lower.strip_prefix("solve ")?;
+    let rest = line[line.len() - rest.len()..]
+        .trim()
+        .trim_end_matches('?')
+        .trim_end();
+    let relation = rest.contains(['=', '<', '>', '≤', '≥', '≠', ';']);
+    let has_unknown = rest.chars().any(char::is_alphabetic);
+    let is_call = rest.starts_with('(') || rest.to_ascii_lowercase().starts_with("for ");
+    let unfinished = rest.ends_with(['+', '-', '*', '/', '^', '(', ',']);
+    (!relation && has_unknown && !is_call && !unfinished && !rest.is_empty())
+        .then(|| format!("{rest} = 0"))
+}
+
+/// `limit EXPR as x -> A` and `lim x -> A EXPR` as a `limit(EXPR, x, A)` call.
+fn natural_limit(line: &str, lower: &str) -> Option<String> {
+    let body = if lower.starts_with("limit ") {
+        &line[6..]
+    } else if lower.starts_with("lim ") {
+        &line[4..]
+    } else {
+        return None;
+    };
+    let body = body.trim().replace('→', "->");
+    if body.starts_with('(') && is_one_call(&body) {
+        return None;
+    }
+    let arrow_of = |text: &str| -> Option<(usize, usize)> {
+        text.find("->")
+            .map(|i| (i, 2))
+            .or_else(|| text.find(" to ").map(|i| (i, 4)))
+    };
+    // EXPR as x -> A
+    if let Some(at) = body.to_ascii_lowercase().rfind(" as ") {
+        let (expr, tail) = (body[..at].trim(), body[at + 4..].trim());
+        let (arrow, width) = arrow_of(tail)?;
+        let (var, point) = (tail[..arrow].trim(), tail[arrow + width..].trim());
+        if !expr.is_empty() && !var.is_empty() && !point.is_empty() {
+            return Some(format!("limit({expr}, {var}, {point})"));
+        }
+        return None;
+    }
+    // x -> A EXPR
+    let arrow = body.find("->")?;
+    let var = body[..arrow].trim();
+    let (point, expr) = body[arrow + 2..].trim().split_once(char::is_whitespace)?;
+    (!var.is_empty() && !expr.trim().is_empty())
+        .then(|| format!("limit({}, {var}, {point})", expr.trim()))
+}
+
 /// Turns textbook and spoken forms into calls: `d/dx x^3`, `derivative of x^3`,
 /// `integral of x^2 dx`, `factor x^2 - 9`.
 fn natural(line: &str) -> String {
@@ -696,6 +749,66 @@ fn natural(line: &str) -> String {
         let prefix = format!("{name} ");
         if lower.starts_with(&prefix) && !is_one_call(after(&prefix)) {
             return format!("{name}({})", after(&prefix));
+        }
+    }
+    // `for x: 2x + 1 = 5` (what is left of `solve for x: ...`).
+    if lower.starts_with("for ")
+        && let Some((head, equation)) = line.split_once(':')
+    {
+        let var = head[4..].trim();
+        let equation = equation.trim();
+        if !var.is_empty()
+            && var.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !equation.is_empty()
+        {
+            return format!("solve({equation}, {var})");
+        }
+    }
+    // `x^2 - 5x + 6 factor`: the verb after the expression.
+    for name in ["factor", "expand", "simplify"] {
+        let suffix = format!(" {name}");
+        if lower.ends_with(&suffix) && lower.len() > suffix.len() {
+            let body = line[..line.len() - suffix.len()].trim();
+            if !body.is_empty() && !body.contains('=') {
+                return format!("{name}({body})");
+            }
+        }
+    }
+    // `limit sin(x)/x as x -> 0`, `lim x->0 sin(x)/x`.
+    if let Some(call) = natural_limit(line, &lower) {
+        return call;
+    }
+    // `mean of 1, 2, 3` and `mean 1, 2, 3`.
+    for name in [
+        "mean", "median", "mode", "stdevp", "stdev", "varp", "var", "range",
+    ] {
+        for lead in [format!("{name} of "), format!("{name} ")] {
+            if lower.starts_with(&lead) && !after(&lead).starts_with('(') {
+                let rest = after(&lead);
+                if rest.contains(',') || rest.contains(' ') {
+                    let list = rest.replace(" and ", ",").replace(char::is_whitespace, ",");
+                    let list: Vec<&str> = list.split(',').filter(|p| !p.is_empty()).collect();
+                    return format!("{name}({})", list.join(", "));
+                }
+            }
+        }
+    }
+    // `hex 255`, `binary 10`, `octal 64`: the base word before the number.
+    for (word, target) in [
+        ("hexadecimal", "hex"),
+        ("hex", "hex"),
+        ("binary", "binary"),
+        ("bin", "binary"),
+        ("octal", "octal"),
+        ("oct", "octal"),
+        ("decimal", "decimal"),
+    ] {
+        let lead = format!("{word} ");
+        if lower.starts_with(&lead) {
+            let rest = after(&lead);
+            if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) && !rest.contains(" to ") {
+                return format!("{rest} to {target}");
+            }
         }
     }
     // `x^2 + y = 3 for x`: say which unknown to solve for.

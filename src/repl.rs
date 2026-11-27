@@ -82,32 +82,126 @@ impl Completer for NexusHelper {
             if pos - start < 2 {
                 return Ok((pos, Vec::new()));
             }
-            (
-                start,
-                crate::mode::all_names()
+            let mut names: Vec<String> = crate::mode::all_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            names.extend(WORDS.iter().map(|w| (*w).to_string()));
+            names.extend(
+                crate::units::all()
                     .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            )
+                    .flat_map(|u| u.names.iter())
+                    .filter(|n| n.chars().all(char::is_alphabetic))
+                    .map(|n| (*n).to_string()),
+            );
+            names.sort_unstable();
+            names.dedup();
+            (start, names)
         };
         let prefix = head[start..].to_lowercase();
         let pairs = candidates
             .into_iter()
             .filter(|c| c.starts_with(&prefix))
             .map(|c| Pair {
-                display: c.clone(),
-                replacement: c,
+                replacement: if CALLED.contains(&c.as_str()) && !line[pos..].starts_with('(') {
+                    format!("{c}(")
+                } else {
+                    c.clone()
+                },
+                display: c,
             })
             .collect();
         Ok((start, pairs))
     }
 }
 
+/// Words that start natural phrases, offered next to function and unit names.
+const WORDS: [&str; 12] = [
+    "solve",
+    "derivative",
+    "integral",
+    "convert",
+    "factor",
+    "expand",
+    "simplify",
+    "limit",
+    "binary",
+    "hex",
+    "octal",
+    "decimal",
+];
+
+/// Functions that are always written with brackets: completing one adds the `(`.
+const CALLED: [&str; 22] = [
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "sqrt",
+    "cbrt",
+    "ln",
+    "log",
+    "log2",
+    "exp",
+    "abs",
+    "det",
+    "inv",
+    "diff",
+    "integrate",
+    "taylor",
+    "gcd",
+    "lcm",
+    "mean",
+    "stdev",
+];
+
+/// What to type after a command name, shown dimmed until the user starts typing it.
+fn template(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "solve" => " 2x + 3 = 11",
+        "diff" => "(x^2, x)",
+        "integrate" => "(x^2, x)",
+        "limit" => "(sin(x)/x, x, 0)",
+        "taylor" => "(sin(x), x, 0, 5)",
+        "factor" => " x^2 - 5x + 6",
+        "expand" => " (x + 1)^2",
+        "simplify" => " (x^2 - 1)/(x - 1)",
+        "det" => "([[1,2],[3,4]])",
+        "inv" => "([[1,2],[3,4]])",
+        "convert" => " 10 km to mi",
+        "derivative" => " of x^3",
+        "integral" => " of x^2",
+        "mean" => "(2, 4, 4, 5, 9)",
+        "stdev" => "(2, 4, 4, 5, 9)",
+        "gcd" => "(12, 18)",
+        "sqrt" => "(16)",
+        "hex" | "binary" | "octal" => " 255",
+        "sum" => "(2k+1, k, 1, 10)",
+        _ => return None,
+    })
+}
+
 impl Hinter for NexusHelper {
     type Hint = String;
 
     fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<String> {
-        self.hinter.hint(line, pos, ctx)
+        if let Some(history) = self.hinter.hint(line, pos, ctx) {
+            return Some(history);
+        }
+        if pos != line.len() || line.starts_with('/') {
+            return None;
+        }
+        let word = line
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        // Only a name typed on its own at the start of the line.
+        (line.trim_start() == word)
+            .then(|| template(&word.to_lowercase()))
+            .flatten()
+            .map(str::to_string)
     }
 }
 
@@ -186,6 +280,9 @@ pub fn run(
 ) -> rustyline::Result<()> {
     let mut editor: Editor<NexusHelper, FileHistory> = Editor::new()?;
     editor.set_max_history_size(config::HISTORY_FILE_LIMIT)?;
+    // Tab lists every match instead of cycling through them one at a time.
+    editor.set_completion_type(rustyline::CompletionType::List);
+    editor.set_completion_prompt_limit(30);
     editor.set_helper(Some(NexusHelper {
         hinter: HistoryHinter::new(),
         color,

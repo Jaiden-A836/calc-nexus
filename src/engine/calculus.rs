@@ -1212,6 +1212,34 @@ fn circle_forms(base: &Expr, n: &BigRational, var: &str) -> Option<(Expr, String
         return None;
     }
     let poly = Poly::from_expr(base)?;
+    // sqrt(x^2 + c): the ln form.
+    if !poly.variables().iter().any(|v| v != var)
+        && poly.degree_in(var) == 2
+        && poly.coeff_in(var, 1).is_zero()
+        && poly.coeff_in(var, 2).as_constant() == Some(BigRational::one())
+        && let Some(c) = poly.coeff_in(var, 0).as_constant()
+        && !c.is_zero()
+    {
+        let x = Expr::var(var);
+        let root = Expr::call("sqrt", vec![base.clone()]);
+        let log = Expr::call(
+            "ln",
+            vec![Expr::call("abs", vec![Expr::plus(x.clone(), root.clone())])],
+        );
+        if *n < BigRational::zero() {
+            return Some((
+                log,
+                "Standard form: the integral of 1/sqrt(x^2 + c) is ln|x + sqrt(x^2 + c)|".into(),
+            ));
+        }
+        return Some((
+            Expr::plus(
+                Expr::over(Expr::times(x, root), Expr::int(2)),
+                Expr::times(Expr::over(Expr::Num(c), Expr::int(2)), log),
+            ),
+            "Hyperbolic substitution: the integral of sqrt(x^2 + c) is (x sqrt(x^2 + c) + c ln|x + sqrt(x^2 + c)|) / 2".into(),
+        ));
+    }
     if poly.variables().iter().any(|v| v != var)
         || poly.degree_in(var) != 2
         || !poly.coeff_in(var, 1).is_zero()

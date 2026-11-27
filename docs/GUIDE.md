@@ -66,6 +66,12 @@ You do not need special syntax.
 - **Other trigonometry:** `sec`, `csc`, `cot`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`.
 - **Rearrange a formula:** `solve v = u + a*t for t` gives `t = (-u + v) / a`. This works for
   equations of degree 1 or 2 in that letter, including `solve a x^2 + b x + c = 0 for x`.
+- **Systems with a curve:** `solve y = x^2; y = x + 2` and `solve x^2 + y^2 = 25; x = 3` work when
+  one equation is linear in an unknown. Each solution is checked in both equations.
+- **Chemistry:** `molar mass of Ca(OH)2` (or `molar_mass(C6H12O6)`) shows the atom counts, the
+  working and the mass percent of each element. `pH(1e-3)` gives 3 and `pOH(x)` works the same way.
+- **Formulas without spaces:** `solve PV = nRT for T` and `solve s = F/A for A` work, as do
+  formulas where the letter sits inside a root, power or logarithm (`solve T = 2*pi*sqrt(L/g) for L`).
 - **Words in front are fine:** `solve x + 1 = 3`, `what is 2+2?`, `factor x^2 - 9`.
 - **The previous answer:** `ans`. For example `ans * 2`.
 - **Hex and binary:** `0xFF`, `0b101`, `0o17`.

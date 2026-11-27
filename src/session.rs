@@ -687,6 +687,11 @@ fn natural(line: &str) -> String {
             return format!("integrate({rest}, {var})");
         }
     }
+    for prefix in ["ph of ", "poh of "] {
+        if lower.starts_with(prefix) {
+            return format!("{}({})", &prefix[..prefix.len() - 4], after(prefix));
+        }
+    }
     for name in ["factor", "expand", "simplify"] {
         let prefix = format!("{name} ");
         if lower.starts_with(&prefix) && !is_one_call(after(&prefix)) {

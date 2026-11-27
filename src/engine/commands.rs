@@ -229,5 +229,18 @@ pub fn run(
 fn solve_system(args: &[Expr], ctx: &Context<'_>, fractions: bool) -> Result<Solution, EvalError> {
     let equations: Vec<(Expr, Expr)> = args.iter().map(sides).collect();
     let _ = Angle::Degrees;
-    matrix::solve_system(&equations, ctx.vars, fractions)
+    match matrix::solve_system(&equations, ctx.vars, fractions) {
+        Err(EvalError::Unsupported(_)) => {
+            let settings = Settings {
+                fractions,
+                angle: ctx.angle,
+            };
+            super::equation::solve_by_substitution(&equations, &settings).ok_or_else(|| {
+                EvalError::Unsupported(
+                    "this system is not linear; two equations in two unknowns work when one of them is linear in an unknown, for example `x^2 + y^2 = 25; x = 3`".into(),
+                )
+            })
+        }
+        other => other,
+    }
 }

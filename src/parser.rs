@@ -315,6 +315,9 @@ impl Parser {
                         && self.can_imply_multiplication(&lhs) => {}
                 Some(Token::LParen)
                     if self.options.shorthand && self.can_imply_multiplication(&lhs) => {}
+                // `3! 2!`: a number after a factorial.
+                Some(Token::Number(_))
+                    if self.options.shorthand && matches!(lhs, Expr::Factorial(_)) => {}
                 _ => break,
             }
             let rhs = self.unary()?;
@@ -340,6 +343,7 @@ impl Parser {
                 | Expr::Group(_)
                 | Expr::Ident(_)
                 | Expr::Call { .. }
+                | Expr::Factorial(_)
                 | Expr::Qty(..)
                 | Expr::Binary { op: BinOp::Pow, .. }
         )
@@ -445,7 +449,15 @@ impl Parser {
         let reciprocal = called
             && matches!(
                 lower.as_str(),
-                "sec" | "csc" | "cot" | "hypot" | "degrees" | "radians" | "factorial"
+                "sec"
+                    | "csc"
+                    | "cot"
+                    | "hypot"
+                    | "degrees"
+                    | "radians"
+                    | "factorial"
+                    | "ph"
+                    | "poh"
             );
         let known_fn = is_function_name(&lower) || reciprocal;
         // `x(y + 1)` is multiplication unless `x` names a function (or shorthand is off).
@@ -482,6 +494,8 @@ impl Parser {
                         Expr::call("cos", args.clone()),
                         Expr::call("sin", args),
                     )),
+                    // pH = -log10([H+]), and pOH the same for [OH-].
+                    "ph" | "poh" => Expr::group(Expr::negated(Expr::call("log", args))),
                     "degrees" => Expr::group(Expr::over(
                         Expr::times(Expr::group(arg), Expr::int(180)),
                         Expr::var("pi"),

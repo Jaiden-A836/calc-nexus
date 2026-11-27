@@ -191,6 +191,73 @@ fn fr(r: &BigRational, fractions: bool) -> String {
     rational_text(r, fractions)
 }
 
+/// `numerator / denominator` of an expression, with `None` for a denominator of 1.
+fn to_fraction(e: &Expr) -> (Expr, Option<Expr>) {
+    match e {
+        Expr::Group(inner) => to_fraction(inner),
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => {
+            let ((n1, d1), (n2, d2)) = (to_fraction(lhs), to_fraction(rhs));
+            (cross(n1, d2), Some(cross_opt(d1, Some(n2))))
+        }
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let ((n1, d1), (n2, d2)) = (to_fraction(lhs), to_fraction(rhs));
+            (
+                Expr::times(Expr::group(n1), Expr::group(n2)),
+                match (d1, d2) {
+                    (None, None) => None,
+                    (a, b) => Some(cross_opt(a, b)),
+                },
+            )
+        }
+        Expr::Binary {
+            op: op @ (BinOp::Add | BinOp::Sub),
+            lhs,
+            rhs,
+        } => {
+            let ((n1, d1), (n2, d2)) = (to_fraction(lhs), to_fraction(rhs));
+            if d1.is_none() && d2.is_none() {
+                return (e.clone(), None);
+            }
+            let left = cross(n1, d2.clone());
+            let right = cross(n2, d1.clone());
+            let top = if *op == BinOp::Add {
+                Expr::plus(Expr::group(left), Expr::group(right))
+            } else {
+                Expr::minus(Expr::group(left), Expr::group(right))
+            };
+            (top, Some(cross_opt(d1, d2)))
+        }
+        _ => (e.clone(), None),
+    }
+}
+
+fn cross(a: Expr, b: Option<Expr>) -> Expr {
+    match b {
+        Some(b) => Expr::times(Expr::group(a), Expr::group(b)),
+        None => a,
+    }
+}
+
+fn cross_opt(a: Option<Expr>, b: Option<Expr>) -> Expr {
+    match (a, b) {
+        (Some(a), Some(b)) => Expr::times(Expr::group(a), Expr::group(b)),
+        (Some(x), None) | (None, Some(x)) => x,
+        (None, None) => Expr::int(1),
+    }
+}
+
+fn var_name(v: &str) -> &str {
+    v
+}
+
 fn var_expr(var: &str) -> Expr {
     Expr::var(var)
 }
@@ -248,6 +315,42 @@ pub struct Settings {
 
 /// Solves `lhs = rhs` for `var` (inferred when absent).
 pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings) -> SolveResult {
+    // Formulas are often typed without spaces (`PV = nRT for T`): split a run of
+    // letters that contains the unknown into single-letter factors.
+    if let Some(h) = hint
+        && h.chars().count() == 1
+        && let Some(letter) = h.chars().next()
+    {
+        let mut split: Vec<String> = Vec::new();
+        for name in lhs.variables().into_iter().chain(rhs.variables()) {
+            let capitalised_word = name.chars().skip(1).all(|c| c.is_lowercase())
+                && name.chars().next().is_some_and(char::is_uppercase);
+            if name.len() > 1
+                && name.len() <= 4
+                && name.chars().all(|c| c.is_ascii_alphabetic())
+                && name.contains(letter)
+                && name.chars().any(char::is_uppercase)
+                && !capitalised_word
+                && !split.contains(&name)
+            {
+                split.push(name);
+            }
+        }
+        if !split.is_empty() {
+            let (mut l2, mut r2) = (lhs.clone(), rhs.clone());
+            for name in &split {
+                let product = name
+                    .chars()
+                    .map(|c| Expr::var(&c.to_string()))
+                    .reduce(Expr::times)
+                    .unwrap();
+                let product = Expr::group(product);
+                l2 = l2.substitute(name, &product);
+                r2 = r2.substitute(name, &product);
+            }
+            return solve_equation(&l2, &r2, hint, st);
+        }
+    }
     let var = choose_variable(lhs, rhs, hint)?;
     let rules = Rules {
         expand: true,
@@ -333,6 +436,26 @@ pub fn solve_equation(lhs: &Expr, rhs: &Expr, hint: Option<&str>, st: &Settings)
         if let Some(p) = &literal
             && let Some(solution) = solve_literal(steps.clone(), lhs, rhs, p, &var, st)
         {
+            return Ok(solution);
+        }
+        // A letter in a denominator (`v = d / t` for t): cross-multiply first.
+        if literal.is_none() {
+            let (ln, ld) = to_fraction(&l);
+            let (rn, rd) = to_fraction(&r);
+            let (cl, cr) = (cross(ln, rd), cross(rn, ld));
+            let rename = |e: &Expr| Expr::group(e.substitute("pi", &Expr::var("pi_")));
+            if let Some(p) = Poly::from_expr(&Expr::minus(rename(&cl), rename(&cr))) {
+                let mut cleared = steps.clone();
+                cleared.push(Step::note(
+                    Item::Equation(cl, cr),
+                    "Multiply both sides by the denominators to remove the fractions",
+                ));
+                if let Some(solution) = solve_literal(cleared, lhs, rhs, &p, &var, st) {
+                    return Ok(solution);
+                }
+            }
+        }
+        if let Some(solution) = solve_by_inversion(lhs, rhs, var_name(&var), st) {
             return Ok(solution);
         }
         return Err(EvalError::Unsupported(format!(
@@ -1087,7 +1210,9 @@ fn solve_literal(
     st: &Settings,
 ) -> Option<crate::solution::Solution> {
     let degree = diff.degree_in(var);
-    if !(1..=2).contains(&degree) {
+    // Only the highest power and a constant term: r^2 = A / pi, r^3 = 3V / (4 pi).
+    let pure_power = degree >= 2 && (1..degree).all(|k| diff.coeff_in(var, k).is_zero());
+    if !(1..=2).contains(&degree) && !pure_power {
         return None;
     }
     let coefficient = |k: u32| diff.coeff_in(var, k);
@@ -1149,7 +1274,27 @@ fn solve_literal(
         Item::Equation(diff.to_expr(Some(var)), Expr::int(0)),
         format!("Move everything to one side; the other letters are treated as known numbers, and {var} is the unknown"),
     ));
-    let solutions: Vec<Expr> = if degree == 1 {
+    let solutions: Vec<Expr> = if pure_power {
+        let (a, c) = (coefficient(degree), coefficient(0));
+        steps.push(Step::note(
+            Item::Equation(
+                Expr::power(Expr::var(var), Expr::int(i64::from(degree))),
+                quotient(&c.neg(), &a, None),
+            ),
+            format!("Only {var}^{degree} contains {var}: divide by its coefficient"),
+        ));
+        let ratio = quotient(&c.neg(), &a, None);
+        let root = if degree == 2 {
+            Expr::call("sqrt", vec![ratio])
+        } else {
+            Expr::call("root", vec![ratio, Expr::int(i64::from(degree))])
+        };
+        if degree.is_multiple_of(2) {
+            vec![root.clone(), Expr::negated(root)]
+        } else {
+            vec![root]
+        }
+    } else if degree == 1 {
         let (a, b) = (coefficient(1), coefficient(0));
         steps.push(Step::note(
             Item::Equation(
@@ -1178,15 +1323,36 @@ fn solve_literal(
             .map(|plus| quotient(&b.neg(), &two_a, Some((*plus, &root))))
             .collect()
     };
+    Some(finish_literal(
+        steps,
+        lhs,
+        rhs,
+        solutions,
+        &diff.variables(),
+        var,
+        st,
+    ))
+}
+
+/// Verifies rearranged solutions by sample substitution and builds the solution.
+fn finish_literal(
+    steps: Vec<Step>,
+    lhs: &Expr,
+    rhs: &Expr,
+    solutions: Vec<Expr>,
+    letters: &[String],
+    var: &str,
+    st: &Settings,
+) -> crate::solution::Solution {
     let solutions: Vec<Expr> = solutions
         .iter()
         .map(|e| e.substitute("pi_", &Expr::var("pi")))
         .collect();
     // Check by substituting sample numbers for every other letter.
-    let others: Vec<String> = diff
-        .variables()
-        .into_iter()
-        .filter(|v| v != var && v != "pi_")
+    let others: Vec<String> = letters
+        .iter()
+        .filter(|v| *v != var && *v != "pi_" && *v != "pi" && *v != "e")
+        .cloned()
         .collect();
     let env = Env {
         angle: st.angle,
@@ -1244,7 +1410,215 @@ fn solve_literal(
     solution.notices.push(format!(
         "{var} was found in terms of the other letters; the answer assumes any denominator is not zero."
     ));
-    Some(solution)
+    solution
+}
+
+/// Rearranges an equation where the unknown appears once, by undoing each operation in turn:
+/// `T = 2 pi sqrt(L / g)` for `L` gives `L = g (T / (2 pi))^2`.
+fn solve_by_inversion(
+    lhs: &Expr,
+    rhs: &Expr,
+    var: &str,
+    st: &Settings,
+) -> Option<crate::solution::Solution> {
+    let count = |e: &Expr| {
+        let n = std::cell::Cell::new(0);
+        e.any(|x| {
+            if matches!(x, Expr::Ident(v) if v == var) {
+                n.set(n.get() + 1);
+            }
+            false
+        });
+        n.get()
+    };
+    let (cl, cr) = (count(lhs), count(rhs));
+    if cl + cr != 1 {
+        return None;
+    }
+    let (mut inside, outside) = if cl == 1 {
+        (lhs.clone(), rhs.clone())
+    } else {
+        (rhs.clone(), lhs.clone())
+    };
+    let wrap = |e: Expr| {
+        if matches!(e, Expr::Binary { .. } | Expr::Neg(_)) {
+            Expr::group(e)
+        } else {
+            e
+        }
+    };
+    let mut targets = vec![outside];
+    let mut steps: Vec<Step> = Vec::new();
+    let has = |e: &Expr| count(e) == 1;
+    loop {
+        let current = match &inside {
+            Expr::Group(g) => (**g).clone(),
+            other => other.clone(),
+        };
+        let (next, text): (Expr, &str);
+        let mut update: Vec<Expr> = Vec::new();
+        match &current {
+            Expr::Ident(n) if n == var => break,
+            Expr::Binary {
+                op: BinOp::Add,
+                lhs: a,
+                rhs: b,
+            } => {
+                let (keep, drop) = if has(a) { (a, b) } else { (b, a) };
+                update = targets
+                    .iter()
+                    .map(|t| Expr::minus(t.clone(), wrap((**drop).clone())))
+                    .collect();
+                next = (**keep).clone();
+                text = "Subtract the other term from both sides";
+            }
+            Expr::Binary {
+                op: BinOp::Sub,
+                lhs: a,
+                rhs: b,
+            } => {
+                if has(a) {
+                    update = targets
+                        .iter()
+                        .map(|t| Expr::plus(t.clone(), (**b).clone()))
+                        .collect();
+                    next = (**a).clone();
+                    text = "Add the subtracted term to both sides";
+                } else {
+                    // a - b = t, so b = a - t.
+                    update = targets
+                        .iter()
+                        .map(|t| Expr::minus(wrap((**a).clone()), wrap(t.clone())))
+                        .collect();
+                    next = (**b).clone();
+                    text = "Move the term with the unknown to the other side";
+                }
+            }
+            Expr::Binary {
+                op: BinOp::Mul,
+                lhs: a,
+                rhs: b,
+            } => {
+                let (keep, drop) = if has(a) { (a, b) } else { (b, a) };
+                update = targets
+                    .iter()
+                    .map(|t| Expr::over(wrap(t.clone()), wrap((**drop).clone())))
+                    .collect();
+                next = (**keep).clone();
+                text = "Divide both sides by the other factor";
+            }
+            Expr::Binary {
+                op: BinOp::Div,
+                lhs: a,
+                rhs: b,
+            } => {
+                if has(a) {
+                    update = targets
+                        .iter()
+                        .map(|t| Expr::times(wrap(t.clone()), wrap((**b).clone())))
+                        .collect();
+                    next = (**a).clone();
+                    text = "Multiply both sides by the denominator";
+                } else {
+                    update = targets
+                        .iter()
+                        .map(|t| Expr::over(wrap((**a).clone()), wrap(t.clone())))
+                        .collect();
+                    next = (**b).clone();
+                    text = "Swap the unknown denominator with the other side";
+                }
+            }
+            Expr::Binary {
+                op: BinOp::Pow,
+                lhs: a,
+                rhs: n,
+            } if has(a) && count(n) == 0 => {
+                let even = matches!(&**n, Expr::Num(k) if k.is_integer() && (k.to_integer() % BigInt::from(2)).is_zero());
+                let two = matches!(&**n, Expr::Num(k) if *k == BigRational::from_integer(2.into()));
+                for t in &targets {
+                    let root = if two {
+                        Expr::call("sqrt", vec![t.clone()])
+                    } else {
+                        Expr::call("root", vec![t.clone(), (**n).clone()])
+                    };
+                    update.push(root.clone());
+                    if even {
+                        update.push(Expr::negated(root));
+                    }
+                }
+                next = (**a).clone();
+                text = "Take the root of both sides";
+            }
+            Expr::Binary {
+                op: BinOp::Pow,
+                lhs: a,
+                rhs: n,
+            } if has(n) && count(a) == 0 => {
+                update = targets
+                    .iter()
+                    .map(|t| {
+                        let top = Expr::call("ln", vec![t.clone()]);
+                        if matches!(&**a, Expr::Ident(name) if name == "e") {
+                            top
+                        } else {
+                            Expr::over(top, Expr::call("ln", vec![(**a).clone()]))
+                        }
+                    })
+                    .collect();
+                next = (**n).clone();
+                text = "Take the logarithm of both sides";
+            }
+            Expr::Call { name, args } if args.len() == 1 && has(&args[0]) => {
+                match name.as_str() {
+                    "sqrt" => {
+                        update = targets
+                            .iter()
+                            .map(|t| Expr::power(wrap(t.clone()), Expr::int(2)))
+                            .collect();
+                        text = "Square both sides";
+                    }
+                    "ln" => {
+                        update = targets
+                            .iter()
+                            .map(|t| Expr::power(Expr::var("e"), wrap(t.clone())))
+                            .collect();
+                        text = "Raise e to both sides";
+                    }
+                    "log" => {
+                        update = targets
+                            .iter()
+                            .map(|t| Expr::power(Expr::int(10), wrap(t.clone())))
+                            .collect();
+                        text = "Raise 10 to both sides";
+                    }
+                    _ => return None,
+                }
+                next = args[0].clone();
+            }
+            Expr::Neg(a) => {
+                update = targets
+                    .iter()
+                    .map(|t| Expr::negated(wrap(t.clone())))
+                    .collect();
+                next = (**a).clone();
+                text = "Multiply both sides by -1";
+            }
+            _ => return None,
+        }
+        targets = update;
+        inside = next;
+        steps.push(Step::note(
+            Item::Equation(inside.clone(), targets[0].clone()),
+            text,
+        ));
+        if steps.len() > 12 {
+            return None;
+        }
+    }
+    let mut letters: Vec<String> = lhs.variables().into_iter().chain(rhs.variables()).collect();
+    letters.sort();
+    letters.dedup();
+    Some(finish_literal(steps, lhs, rhs, targets, &letters, var, st))
 }
 
 fn solve_numerically(
@@ -1425,6 +1799,200 @@ pub fn rewrite_to_standard(steps: &mut Vec<Step>, e: &Expr, fractions: bool) -> 
         fractions,
     };
     push_rewrites(steps, e, rules, &Item::Expr, "")
+}
+
+/// Two equations in two unknowns where one is linear in one unknown, by substitution:
+/// `x^2 + y^2 = 25; x = 3` or `y = x^2; y = x + 2`.
+pub fn solve_by_substitution(
+    equations: &[(Expr, Expr)],
+    st: &Settings,
+) -> Option<crate::solution::Solution> {
+    use crate::solution::{Answer, Item, Step, Verification};
+    if equations.len() != 2 {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for (l, r) in equations {
+        for v in l.variables().into_iter().chain(r.variables()) {
+            if v != "pi" && v != "e" && !names.contains(&v) {
+                names.push(v);
+            }
+        }
+    }
+    names.sort();
+    if names.len() != 2 {
+        return None;
+    }
+    let diffs: Vec<Poly> = equations
+        .iter()
+        .map(|(l, r)| Poly::from_expr(&Expr::minus(Expr::group(l.clone()), Expr::group(r.clone()))))
+        .collect::<Option<_>>()?;
+    // Pick an equation and an unknown it is linear in, preferring the simplest expression.
+    let mut pick: Option<(usize, usize, BigRational)> = None;
+    for (i, d) in diffs.iter().enumerate() {
+        for (j, v) in names.iter().enumerate() {
+            if d.degree_in(v) == 1
+                && let Some(c) = d.coeff_in(v, 1).as_constant()
+                && !c.is_zero()
+            {
+                let other = &names[1 - j];
+                let score = d.degree_in(other);
+                if pick
+                    .as_ref()
+                    .is_none_or(|(pi, pj, _)| score < diffs[*pi].degree_in(&names[1 - *pj]))
+                {
+                    pick = Some((i, j, c));
+                }
+            }
+        }
+    }
+    let (i, j, c) = pick?;
+    let (v, w) = (names[j].clone(), names[1 - j].clone());
+    let rest = diffs[i]
+        .coeff_in(&v, 0)
+        .neg()
+        .scale(&(BigRational::one() / c));
+    let v_expr = rest.to_expr(None);
+    let (l2, r2) = &equations[1 - i];
+    let (l2, r2) = (
+        l2.substitute(&v, &Expr::group(v_expr.clone())),
+        r2.substitute(&v, &Expr::group(v_expr.clone())),
+    );
+    let mut steps = vec![
+        Step::note(
+            Item::Equation(Expr::var(&v), v_expr.clone()),
+            format!("Solve equation {} for {v}", i + 1),
+        ),
+        Step::note(
+            Item::Equation(l2.clone(), r2.clone()),
+            format!("Substitute that into equation {}; only {w} is left", 2 - i),
+        ),
+    ];
+    let sub = solve_equation(&l2, &r2, Some(&w), st).ok()?;
+    steps.extend(sub.steps.iter().cloned());
+    let Answer::Items(items) = &sub.answer else {
+        return None;
+    };
+    let roots: Vec<Expr> = items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Equation(Expr::Ident(n), e) if *n == w => Some(e.clone()),
+            _ => None,
+        })
+        .collect();
+    if roots.is_empty() {
+        return Some(crate::solution::Solution {
+            answer: Answer::Items(vec![Item::Text("No real solutions".into())]),
+            steps,
+            title: Some("Solve the system".into()),
+            input: Item::Text(
+                equations
+                    .iter()
+                    .map(|(l, r)| {
+                        format!(
+                            "{} = {}",
+                            expr_text(l, st.fractions),
+                            expr_text(r, st.fractions)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";  "),
+            ),
+            ..sub
+        });
+    }
+    let env = Env {
+        angle: st.angle,
+        auto: false,
+    };
+    let mut pairs: Vec<(Expr, Expr)> = Vec::new();
+    let mut worst: f64 = 0.0;
+    for root in &roots {
+        let value = v_expr.substitute(&w, &Expr::group(root.clone()));
+        let reduced = super::arithmetic::simplify(&value, &env).ok()?;
+        let exact = match reduced.answer {
+            Answer::Value(x) => x.as_rational().map(|r| Expr::Num(r.clone()))?,
+            Answer::Symbolic { exact, .. } => exact,
+            _ => return None,
+        };
+        // Check both original equations numerically.
+        let vals = |e: &Expr| float_eval(e, &std::collections::BTreeMap::new(), &env);
+        for (l, r) in equations {
+            let sub_all = |e: &Expr| {
+                e.substitute(&w, &Expr::group(root.clone()))
+                    .substitute(&v, &Expr::group(exact.clone()))
+            };
+            let (a, b) = (vals(&sub_all(l))?, vals(&sub_all(r))?);
+            worst = worst.max((a - b).abs() / (1.0 + a.abs().max(b.abs())));
+        }
+        pairs.push((root.clone(), exact));
+    }
+    let fractions = st.fractions;
+    steps.push(Step::note(
+        Item::Text(
+            pairs
+                .iter()
+                .map(|(wr, vr)| {
+                    format!(
+                        "{w} = {}  gives  {v} = {}",
+                        expr_text(wr, fractions),
+                        expr_text(vr, fractions)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        format!("Put each {w} back into the equation for {v}"),
+    ));
+    let answer = Answer::Items(
+        pairs
+            .iter()
+            .map(|(wr, vr)| {
+                let (first, second) = if names[0] == v { (vr, wr) } else { (wr, vr) };
+                let mut line = format!(
+                    "{} = {},  {} = {}",
+                    names[0],
+                    expr_text(first, fractions),
+                    names[1],
+                    expr_text(second, fractions)
+                );
+                if !(matches!(first, Expr::Num(_)) && matches!(second, Expr::Num(_)))
+                    && let (Some(a), Some(b)) = (
+                        float_eval(first, &std::collections::BTreeMap::new(), &env),
+                        float_eval(second, &std::collections::BTreeMap::new(), &env),
+                    )
+                {
+                    line.push_str(&format!(
+                        "   ({} ≈ {a:.6}, {} ≈ {b:.6})",
+                        names[0], names[1]
+                    ));
+                }
+                Item::Text(line)
+            })
+            .collect(),
+    );
+    let verification = if worst < 1e-9 {
+        Verification::ApproximatelyChecked(format!(
+            "every solution was put into both original equations; both sides agree to within {:.0e}",
+            worst.max(1e-12)
+        ))
+    } else {
+        Verification::Failed("a solution does not satisfy both equations".into())
+    };
+    Some(super::algebra::steps_solution(
+        "Solve the system",
+        Item::Text(
+            equations
+                .iter()
+                .map(|(l, r)| format!("{} = {}", expr_text(l, fractions), expr_text(r, fractions)))
+                .collect::<Vec<_>>()
+                .join(";  "),
+        ),
+        steps,
+        answer,
+        verification,
+        fractions,
+    ))
 }
 
 #[cfg(test)]

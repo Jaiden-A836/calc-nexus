@@ -33,6 +33,8 @@ pub enum Command {
     Examples(Option<String>),
     Units,
     Formulas,
+    /// `/ref [name]`: what a symbol, constant, function, formula or unit means.
+    Ref(Option<String>),
     /// `None` lists the modes.
     Mode(Option<Mode>),
     Auto(Option<bool>),
@@ -44,8 +46,9 @@ pub enum Command {
     History(HistoryArg),
 }
 
-pub const COMMAND_NAMES: [&str; 18] = [
+pub const COMMAND_NAMES: [&str; 19] = [
     "help",
+    "ref",
     "examples",
     "mode",
     "auto",
@@ -161,6 +164,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         ("examples" | "example" | "try" | "start", topic) => {
             Ok(Command::Examples(topic.map(str::to_ascii_lowercase)))
         }
+        ("ref" | "reference", topic) => Ok(Command::Ref(topic.map(str::to_string))),
         ("units", None) => Ok(Command::Units),
         ("formulas", None) => Ok(Command::Formulas),
         ("mode", _) => optional(

@@ -266,6 +266,10 @@ impl Renderer {
                 heading("Start here"),
                 row("/examples", "copy-and-paste problems for every topic"),
                 row(
+                    "/ref",
+                    "what symbols, constants and formulas mean, and how to type them",
+                ),
+                row(
                     "/examples physics",
                     "or chemistry, algebra, calculus, matrices, units...",
                 ),

@@ -13,6 +13,7 @@ pub mod lexer;
 pub mod mode;
 pub mod number;
 pub mod parser;
+pub mod reference;
 pub mod render;
 pub mod repl;
 pub mod session;

@@ -44,6 +44,7 @@ Inside the calculator:
 | `/examples` | the topics: basics, functions, algebra, calculus, matrices, units, physics, chemistry, stats, geometry |
 | `/examples chemistry` | lines you can copy, each with a one-line explanation |
 | `/help` | every command |
+| `/ref` | what symbols, constants and functions mean and how to type them: `/ref pi`, `/ref √`, `/ref ideal_gas`, `/ref kg` |
 | `/formulas` | every physics, chemistry and geometry formula |
 | `/units` | every unit |
 

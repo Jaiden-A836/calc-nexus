@@ -309,6 +309,10 @@ impl Session {
                     ))),
                 },
             },
+            Command::Ref(query) => match crate::reference::lookup(&r, query.as_deref()) {
+                Ok(text) => Reply::Output(text),
+                Err(message) => Reply::Error(r.error_line(&message)),
+            },
             Command::Units => {
                 let rows: Vec<_> = crate::units::all()
                     .iter()

@@ -50,6 +50,14 @@ fn command_arguments(command: &str) -> Vec<String> {
         "/format" => &["standard", "scientific"],
         "/color" => &["auto", "on", "off"],
         "/history" => &["clear"],
+        "/ref" => &[
+            "symbols",
+            "constants",
+            "functions",
+            "shortcuts",
+            "formulas",
+            "units",
+        ],
         _ => &[],
     };
     words.iter().map(|w| (*w).to_string()).collect()

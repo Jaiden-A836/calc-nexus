@@ -31,6 +31,16 @@ pub enum Role {
     Ok,
     /// A caution that is not an error.
     Warn,
+    /// Numbers in an expression.
+    Number,
+    /// Operators: `+ - × ÷ ^ =` and the like.
+    Operator,
+    /// Function names such as `sin` or `sqrt`.
+    Function,
+    /// Variables such as `x` or `y`.
+    Variable,
+    /// Named constants such as `pi` and `e`.
+    Constant,
 }
 
 impl Role {
@@ -44,6 +54,11 @@ impl Role {
             Role::Error => roles.err,
             Role::Ok => roles.ok,
             Role::Warn => roles.warn,
+            Role::Number => (198, 120, 221),
+            Role::Operator => (86, 182, 194),
+            Role::Function => (97, 175, 239),
+            Role::Variable => (229, 192, 123),
+            Role::Constant => (224, 140, 150),
         }
         .into()
     }
@@ -59,6 +74,11 @@ impl Role {
             Role::Error => 31,
             Role::Ok => 32,
             Role::Warn => 33,
+            Role::Number => 35,
+            Role::Operator => 36,
+            Role::Function => 34,
+            Role::Variable => 33,
+            Role::Constant => 91,
         }
     }
 
@@ -78,6 +98,93 @@ pub fn paint(level: ColorLevel, role: Role, text: &str) -> String {
     };
     let bold = if role.bold() { "1;" } else { "" };
     format!("\x1b[{bold}{color}m{text}\x1b[0m")
+}
+
+/// Colors an expression the way an editor colors code: numbers, operators, function
+/// names, variables and constants each get their own color. `bold` is used for answers.
+pub fn paint_math(level: ColorLevel, text: &str, bold: bool) -> String {
+    if level == ColorLevel::None {
+        return text.to_string();
+    }
+    let base = if bold { Role::Answer } else { Role::Expression };
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut push = |role: Role, run: &str| {
+        if run.trim().is_empty() {
+            out.push_str(run);
+        } else {
+            out.push_str(&paint_with(level, role, run, bold));
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        let start = i;
+        let role = if c.is_ascii_digit()
+            || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit))
+        {
+            // 0x / 0b / 0o prefixes keep their letters; plain numbers take digits and dots.
+            let prefixed = c == '0' && matches!(chars.get(i + 1), Some('x' | 'b' | 'o'));
+            i += if prefixed { 2 } else { 1 };
+            while i < chars.len()
+                && (chars[i].is_ascii_digit()
+                    || chars[i] == '.'
+                    || (chars[i] == '_' && prefixed)
+                    || (prefixed && chars[i].is_ascii_hexdigit()))
+            {
+                i += 1;
+            }
+            Role::Number
+        } else if c.is_alphabetic() || c == '_' {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let len = word.chars().count();
+            if chars.get(i) == Some(&'(') {
+                Role::Function
+            } else if matches!(word.as_str(), "pi" | "π" | "e" | "tau" | "inf") {
+                Role::Constant
+            } else if len == 1
+                || (len == 2 && word.chars().nth(1).is_some_and(|d| d.is_ascii_digit()))
+            {
+                Role::Variable
+            } else {
+                base
+            }
+        } else if "+-−×÷*/^=<>≤≥≠≈±√∫!%".contains(c) {
+            i += 1;
+            Role::Operator
+        } else if "()[]{}|,;".contains(c) {
+            i += 1;
+            Role::Muted
+        } else {
+            while i < chars.len()
+                && !chars[i].is_alphanumeric()
+                && !"+-−×÷*/^=<>≤≥≠≈±√∫!%()[]{}|,;._".contains(chars[i])
+            {
+                i += 1;
+            }
+            if i == start {
+                i += 1;
+            }
+            base
+        };
+        let run: String = chars[start..i].iter().collect();
+        push(role, &run);
+    }
+    out
+}
+
+/// `paint`, with bold forced on for answers.
+fn paint_with(level: ColorLevel, role: Role, text: &str, bold: bool) -> String {
+    let painted = paint(level, role, text);
+    if bold && !role.bold() {
+        // Insert the bold attribute into the existing escape.
+        painted.replacen("\x1b[", "\x1b[1;", 1)
+    } else {
+        painted
+    }
 }
 
 /// Nearest xterm-256 color in the 6x6x6 cube (16..=231).
@@ -102,6 +209,40 @@ mod tests {
             "\x1b[38;2;143;156;172mx\x1b[0m"
         );
         assert!(paint(ColorLevel::TrueColor, Role::Accent, "x").starts_with("\x1b[1;"));
+    }
+
+    #[test]
+    fn math_gets_a_color_per_kind_and_plain_text_is_unchanged() {
+        assert_eq!(
+            paint_math(ColorLevel::None, "2x + sin(3)", false),
+            "2x + sin(3)"
+        );
+        let out = paint_math(ColorLevel::TrueColor, "2x+sin(pi)", false);
+        for role in [
+            Role::Number,
+            Role::Variable,
+            Role::Operator,
+            Role::Function,
+            Role::Constant,
+        ] {
+            let Rgb(r, g, b) = role.rgb();
+            assert!(
+                out.contains(&format!("38;2;{r};{g};{b}")),
+                "{role:?} missing"
+            );
+        }
+        // Stripping the escapes gives back the text.
+        let mut plain = String::new();
+        let mut in_escape = false;
+        for c in out.chars() {
+            match (in_escape, c) {
+                (false, '\x1b') => in_escape = true,
+                (true, 'm') => in_escape = false,
+                (false, _) => plain.push(c),
+                _ => {}
+            }
+        }
+        assert_eq!(plain, "2x+sin(pi)");
     }
 
     #[test]

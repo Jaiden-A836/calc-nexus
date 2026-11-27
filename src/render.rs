@@ -137,6 +137,11 @@ impl Renderer {
         paint(self.caps.color, role, text)
     }
 
+    /// An expression with editor-style coloring (see `theme::paint_math`).
+    fn math(&self, text: &str, bold: bool) -> String {
+        crate::theme::paint_math(self.caps.color, text, bold)
+    }
+
     fn sym(&self) -> Symbols {
         Symbols::for_caps(self.caps)
     }
@@ -716,6 +721,43 @@ impl Renderer {
         out
     }
 
+    // ----- framing -----------------------------------------------------------
+
+    /// Sets one reply apart with a bar down the left edge and a labelled top and bottom
+    /// line, so the replies stay separate as the screen fills up.
+    pub fn frame(&self, label: &str, body: &str, error: bool) -> String {
+        let unicode = self.caps.unicode;
+        let role = if error { Role::Error } else { Role::Rule };
+        let (top, bar, bottom, dash) = if unicode {
+            ("╭─", "│", "╰", "─")
+        } else {
+            ("+-", "|", "+", "-")
+        };
+        let total = self.width.clamp(20, 100);
+        let label_text = format!(" {label} ");
+        let fill = total.saturating_sub(top.chars().count() + label_text.chars().count());
+        let label_role = if error { Role::Error } else { Role::Accent };
+        let mut out = vec![format!(
+            "{}{}{}",
+            self.paint(role, top),
+            self.paint(label_role, &label_text),
+            self.paint(role, &dash.repeat(fill))
+        )];
+        for line in body.lines() {
+            out.push(if line.trim().is_empty() {
+                self.paint(role, bar)
+            } else {
+                format!("{}{line}", self.paint(role, bar))
+            });
+        }
+        out.push(format!(
+            "{}{}",
+            self.paint(role, bottom),
+            self.paint(role, &dash.repeat(total.saturating_sub(1)))
+        ));
+        out.join("\n")
+    }
+
     // ----- solutions -------------------------------------------------------
 
     pub fn solution(&self, s: &Solution, show_steps: bool) -> String {
@@ -816,7 +858,7 @@ impl Renderer {
         let mut out = Vec::new();
         for (text, note) in &rows {
             let len = text.chars().count();
-            out.push(self.paint(Role::Expression, text));
+            out.push(self.math(text, false));
             let Some(note) = note else { continue };
             let note_len = note.chars().count();
             if len <= cap && column + 3 + note_len <= self.width {
@@ -849,11 +891,12 @@ impl Renderer {
             } else {
                 " ".repeat(LABEL_WIDTH)
             };
-            out.push(format!(
-                "{ind}{}{}",
-                self.paint(label_role, &head),
+            let body = if body_role == Role::Expression {
+                self.math(line, false)
+            } else {
                 self.paint(body_role, line)
-            ));
+            };
+            out.push(format!("{ind}{}{body}", self.paint(label_role, &head)));
         }
         if lines.is_empty() {
             out.push(format!("{ind}{}", self.paint(label_role, label)));
@@ -873,7 +916,7 @@ impl Renderer {
         }
         for line in self.item_lines(&s.input) {
             for part in break_math(&line, self.width.saturating_sub(INDENT * 2)) {
-                out.push(format!("{ind}{}", self.paint(Role::Expression, &part)));
+                out.push(format!("{ind}{}", self.math(&part, false)));
             }
         }
         if !show_steps {
@@ -930,8 +973,8 @@ impl Renderer {
 
     fn answer_lines(&self, answer: &Answer, sym: &Symbols) -> Vec<String> {
         let tag = |t: &str| self.paint(Role::Muted, t);
-        let strong = |t: &str| self.paint(Role::Answer, t);
-        let plain = |t: &str| self.paint(Role::Expression, t);
+        let strong = |t: &str| self.math(t, true);
+        let plain = |t: &str| self.math(t, false);
         match answer {
             Answer::Value(v) => {
                 let unit = v
@@ -1093,7 +1136,7 @@ impl Renderer {
         if self.stacked {
             for line in evidence {
                 let text = self.fancy(line).replace("[ok]", sym.check);
-                out.push(format!("{ind}{}", self.paint(Role::Expression, &text)));
+                out.push(format!("{ind}{}", self.math(&text, false)));
             }
         }
         out

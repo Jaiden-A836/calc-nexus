@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustyline::completion::{Completer, Pair};
 use rustyline::config::Configurer;
 use rustyline::error::ReadlineError;
-use rustyline::highlight::Highlighter;
+use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::{Hinter, HistoryHinter};
 use rustyline::history::FileHistory;
 use rustyline::validate::Validator;
@@ -21,7 +21,7 @@ use crate::command::COMMAND_NAMES;
 use crate::config;
 use crate::session::{Reply, Session};
 use crate::terminal::ColorLevel;
-use crate::theme::{Role, paint};
+use crate::theme::{Role, paint, paint_math};
 
 /// Ctrl-Q: quit from anywhere on the line.
 struct QuitKey(Arc<AtomicBool>);
@@ -142,8 +142,39 @@ impl Highlighter for NexusHelper {
         ))
     }
 
+    fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+        if self.color == ColorLevel::None {
+            return Cow::Borrowed(line);
+        }
+        // A `/command` is colored as a function name, the rest as math.
+        if line.trim_start().starts_with('/') {
+            let split = line.find(char::is_whitespace).unwrap_or(line.len());
+            let (command, rest) = line.split_at(split);
+            return Cow::Owned(format!(
+                "{}{}",
+                paint(self.color, Role::Function, command),
+                paint_math(self.color, rest, false)
+            ));
+        }
+        Cow::Owned(paint_math(self.color, line, false))
+    }
+
+    fn highlight_char(&self, _line: &str, _pos: usize, _kind: CmdKind) -> bool {
+        self.color != ColorLevel::None
+    }
+
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
         Cow::Owned(paint(self.color, Role::Muted, hint))
+    }
+}
+
+/// The label on a reply's frame: the command for `/commands`, otherwise `result`.
+fn reply_label(line: &str) -> String {
+    let word = line.split_whitespace().next().unwrap_or("");
+    if word.starts_with('/') {
+        word.to_string()
+    } else {
+        "result".to_string()
     }
 }
 
@@ -182,8 +213,13 @@ pub fn run(
                 }
                 match session.handle(&line) {
                     Reply::Output(text) if text.is_empty() => {}
-                    Reply::Output(text) => println!("{text}\n"),
-                    Reply::Error(text) => println!("{text}\n"),
+                    Reply::Output(text) => {
+                        let label = reply_label(&line);
+                        println!("{}\n", session.renderer().frame(&label, &text, false));
+                    }
+                    Reply::Error(text) => {
+                        println!("{}\n", session.renderer().frame("error", &text, true));
+                    }
                     Reply::Clear => editor.clear_screen()?,
                     Reply::Quit => {
                         println!("{}\n", session.renderer().notice("Goodbye."));

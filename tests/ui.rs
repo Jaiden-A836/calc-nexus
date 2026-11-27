@@ -8,8 +8,9 @@ use calc_nexus::render::{Renderer, wrap};
 use calc_nexus::session::{Reply, Session};
 use calc_nexus::terminal::{Capabilities, ColorLevel};
 
-/// Accent, error, code (steel), text, border, ok and warn from `forge_ui::palette::Roles`.
-const PALETTE: [&str; 7] = [
+/// Accent, error, code (steel), text, border, ok and warn from `forge_ui::palette::Roles`,
+/// then the five syntax colors: number, operator, function, variable and constant.
+const PALETTE: [&str; 12] = [
     "217;120;57",
     "209;123;112",
     "143;156;172",
@@ -17,6 +18,11 @@ const PALETTE: [&str; 7] = [
     "72;81;93",
     "121;184;155",
     "213;161;95",
+    "198;120;221",
+    "86;182;194",
+    "97;175;239",
+    "229;192;123",
+    "224;140;150",
 ];
 
 fn caps(color: ColorLevel, unicode: bool) -> Capabilities {
@@ -81,12 +87,12 @@ fn roles_map_to_the_specified_colors() {
         "the heading is bold burnt orange"
     );
     assert!(
-        out.contains("\x1b[1;38;2;229;232;238mx = 3"),
-        "the answer is bold warm light"
+        out.contains("\x1b[1;38;2;229;192;123mx") && out.contains("\x1b[1;38;2;198;120;221m3"),
+        "the answer is bold, with the variable and number in their syntax colors"
     );
     assert!(
-        out.contains("\x1b[38;2;229;232;238m"),
-        "expressions are warm light"
+        out.contains("\x1b[38;2;86;182;194m="),
+        "operators have their own color"
     );
     assert!(
         out.contains("\x1b[38;2;143;156;172mSubtract 4"),

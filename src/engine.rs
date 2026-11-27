@@ -132,9 +132,9 @@ fn uses_stored_values(expr: &Expr, ctx: &Context<'_>) -> bool {
 /// Solves one line of input. A calculation with no real value (`sqrt(-4)`, `ln(-1)`) is retried
 /// with complex numbers when Auto is on.
 pub fn solve_full(input: &str, ctx: Context<'_>) -> Result<Outcome, CalcError> {
-    if let Some((n, base, name)) = radix::request(input) {
+    if let Some(request) = radix::request(input) {
         return Ok(Outcome {
-            solution: radix::convert(&n, base, name)?,
+            solution: radix::run(&request)?,
             assignment: None,
         });
     }

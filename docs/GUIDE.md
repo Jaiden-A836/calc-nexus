@@ -68,7 +68,9 @@ You do not need special syntax.
   equations of degree 1 or 2 in that letter, including `solve a x^2 + b x + c = 0 for x`.
 - **Systems with a curve:** `solve y = x^2; y = x + 2` and `solve x^2 + y^2 = 25; x = 3` work when
   one equation is linear in an unknown. Each solution is checked in both equations.
-- **Number bases:** `255 to hex`, `bin(10)`, `oct(64)` and `0xFF to dec` show the division working.
+- **Number bases and bits:** `255 to hex`, `0xFF to bin`, `1010 bin to dec`, `255 to base 7`,
+  `bin(10)` and `oct(64)` show the division working. Bit operations: `12 and 10`, `12 xor 10`,
+  `12 | 3`, `1 << 4`, `256 >> 2`, `not(5)`, and `twos(-5, 8)` for 8-bit two's complement.
 - **Chemistry:** `molar mass of Ca(OH)2` (or `molar_mass(C6H12O6)`) shows the atom counts, the
   working and the mass percent of each element. `pH(1e-3)` gives 3 and `pOH(x)` works the same way.
 - **Formulas without spaces:** `solve PV = nRT for T` and `solve s = F/A for A` work, as do
